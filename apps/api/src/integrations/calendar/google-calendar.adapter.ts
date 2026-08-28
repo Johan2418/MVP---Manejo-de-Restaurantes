@@ -124,6 +124,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     ctx: CalendarSyncContext,
     timeMin: string,
     timeMax: string,
+    signal?: AbortSignal,
   ): Promise<CalendarEvent[]> {
     const calendarId = this.calendarId(ctx);
     const params = new URLSearchParams({
@@ -136,6 +137,9 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     const data = await this.calendarRequest<{ items?: GoogleEvent[] }>(
       this.accessToken(ctx),
       `/calendars/${encodeURIComponent(calendarId)}/events?${params.toString()}`,
+      'GET',
+      undefined,
+      signal,
     );
     return (data.items ?? []).map(this.fromGoogleEvent);
   }
@@ -143,11 +147,14 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
   async upsertEvent(
     ctx: CalendarSyncContext,
     event: CalendarEvent,
+    signal?: AbortSignal,
   ): Promise<CalendarEvent> {
     const calendarId = this.calendarId(ctx);
-    // Busca el evento existente por reservationId (la API no filtra por
-    // extendedProperties, así que se listan los del día y se comparan).
-    const existing = await this.findByReservationId(ctx, event);
+    // The local outbound mapping is the normal idempotency path. The legacy
+    // lookup only supports events created before that mapping existed.
+    const existing = event.id
+      ? { id: event.id }
+      : await this.findByReservationId(ctx, event, signal);
     const google: GoogleEvent = {
       summary: event.summary,
       description: event.description,
@@ -164,6 +171,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
         `/calendars/${encodeURIComponent(calendarId)}/events/${existing.id}`,
         'PUT',
         google,
+        signal,
       );
       return { ...event, id: existing.id };
     }
@@ -172,6 +180,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
       `/calendars/${encodeURIComponent(calendarId)}/events`,
       'POST',
       google,
+      signal,
     );
     return { ...event, id: created.id };
   }
@@ -213,17 +222,15 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
   private async findByReservationId(
     ctx: CalendarSyncContext,
     event: CalendarEvent,
+    signal?: AbortSignal,
   ): Promise<GoogleEvent | null> {
     if (!event.reservationId) return null;
     // Ventana amplia alrededor del evento para tolerar cambios de hora.
     const start = new Date(event.start.dateTime);
     const timeMin = new Date(start.getTime() - 2 * 3_600_000).toISOString();
     const timeMax = new Date(start.getTime() + 26 * 3_600_000).toISOString();
-    const events = await this.listEvents(ctx, timeMin, timeMax);
-    return (
-      events.find((e) => e.reservationId === event.reservationId) ??
-      null
-    );
+    const events = await this.listEvents(ctx, timeMin, timeMax, signal);
+    return events.find((e) => e.reservationId === event.reservationId) ?? null;
   }
 
   private fromGoogleEvent(e: GoogleEvent): CalendarEvent {
@@ -246,13 +253,21 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     };
   }
 
-  private async tokenRequest(body: Record<string, string>): Promise<TokenResponse> {
+  private async tokenRequest(
+    body: Record<string, string>,
+  ): Promise<TokenResponse> {
     if (!this.clientId || !this.clientSecret) {
       throw new ServiceUnavailableException(
         'Google Calendar no configurado: añade GOOGLE_CLIENT_ID y GOOGLE_CLIENT_SECRET en las API Keys.',
       );
     }
-    return this.request(TOKEN_URL, 'POST', undefined, body, 'application/x-www-form-urlencoded');
+    return this.request(
+      TOKEN_URL,
+      'POST',
+      undefined,
+      body,
+      'application/x-www-form-urlencoded',
+    );
   }
 
   private async calendarRequest<T = GoogleEvent>(
@@ -260,6 +275,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     path: string,
     method: 'GET' | 'POST' | 'PUT' | 'DELETE' = 'GET',
     body?: GoogleEvent,
+    signal?: AbortSignal,
   ): Promise<T> {
     return this.request(
       `${CALENDAR_URL}${path}`,
@@ -267,6 +283,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
       { Authorization: `Bearer ${accessToken}` },
       body,
       'application/json',
+      signal,
     );
   }
 
@@ -276,6 +293,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     headers: Record<string, string> | undefined,
     body: unknown,
     contentType: string,
+    signal?: AbortSignal,
   ): Promise<T> {
     let res: Response;
     try {
@@ -291,6 +309,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
             : contentType === 'application/json'
               ? JSON.stringify(body)
               : new URLSearchParams(body as Record<string, string>).toString(),
+        signal,
       });
     } catch {
       throw new ServiceUnavailableException(

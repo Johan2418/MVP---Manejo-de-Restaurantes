@@ -1,11 +1,15 @@
-import { ValidationPipe } from '@nestjs/common';
+import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import express from 'express';
 import { AppModule } from './app.module';
-import { VoiceAiService } from './channels/voice-ai.service';
+import { validateEnv } from './config/env.validation';
 
-async function bootstrap() {
+export async function bootstrapApi(
+  environment: Record<string, string | undefined> = process.env,
+): Promise<void> {
+  const env = validateEnv(environment);
   const app = await NestFactory.create(AppModule);
+  configureTrustedProxy(app);
 
   // Validación y transformación de DTOs (class-validator + class-transformer)
   app.useGlobalPipes(
@@ -23,20 +27,24 @@ async function bootstrap() {
   app.setGlobalPrefix('api');
 
   // CORS: orígenes del frontend (ver .env)
-  const origins = (process.env.CORS_ORIGINS ?? 'http://localhost:3000')
-    .split(',')
+  const origins = env.CORS_ORIGINS.split(',')
     .map((o) => o.trim())
     .filter(Boolean);
-  app.enableCors({ origin: origins });
+  app.enableCors({ origin: origins, credentials: true });
 
   // NOTA: algunas máquinas tienen PORT en el entorno del sistema; validar siempre.
-  const port = Number(process.env.PORT) || 3001;
-  await app.listen(port);
+  await app.listen(env.PORT);
 
-  // Fase 5 — agente de voz IA: Twilio Media Streams se conecta por WebSocket
-  // al mismo servidor HTTP (ruta /api/channels/twilio/voice/ai-stream).
-  app.get(VoiceAiService).attach(app.getHttpServer());
-
-  console.log(`API escuchando en http://localhost:${port}/api`);
+  console.log(`API escuchando en http://localhost:${env.PORT}/api`);
 }
-bootstrap();
+
+export function configureTrustedProxy(app: INestApplication): void {
+  const expressApplication = app.getHttpAdapter().getInstance() as {
+    set(setting: string, value: number): void;
+  };
+  expressApplication.set('trust proxy', 1);
+}
+
+if (require.main === module) {
+  void bootstrapApi();
+}

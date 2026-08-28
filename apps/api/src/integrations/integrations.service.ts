@@ -1,39 +1,44 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { OnEvent } from '@nestjs/event-emitter';
-import { IntegrationProvider, IntegrationStatus } from '@prisma/client';
+import { IntegrationProvider, IntegrationStatus, Prisma } from '@prisma/client';
 import { DOMAIN_EVENTS, TenantId } from '@reservas/shared';
 import type { DomainEvent } from '@reservas/shared';
 import { Queue } from 'bullmq';
 import { ConfigService } from '@nestjs/config';
-import { CalendarSyncService, SyncResult } from './calendar/calendar-sync.service';
+import { AuditService } from '../audit/audit.service';
+import {
+  CalendarSyncService,
+  SyncResult,
+} from './calendar/calendar-sync.service';
 import { GoogleCalendarAdapter } from './calendar/google-calendar.adapter';
 import { PrismaService } from '../prisma/prisma.service';
-import { ConnectCalDavDto } from './dto/connect-caldav.dto';
+import { ProviderCredentialVaultService } from './provider-credential-vault.service';
+import { GoogleOAuthStateService } from './google-oauth-state.service';
+import type { SessionPrincipal } from '../auth/auth.types';
 
 /** Delay tras un evento de reserva antes de sincronizar (espera al commit). */
 const EVENT_SYNC_DELAY_MS = 5_000;
-
-interface ConnectState {
-  tenantId: string;
-  restaurantId: string;
-}
 
 /**
  * Fase 4 — Integraciones.
  *
  * Orquesta la conexión OAuth con los proveedores (Google Calendar) y lanza la
- * sincronización 2-way: por eventos de reserva (confirmada/reprogramada/
- * cancelada) y por el cron periódico (BullMQ repeatable).
+ * sincronización saliente: por eventos de reserva (confirmada/reprogramada/
+ * cancelada) y por el cron periódico (BullMQ repeatable). Google Calendar no
+ * puede cambiar reservas durante el piloto.
  */
 @Injectable()
 export class IntegrationsService {
   private readonly logger = new Logger(IntegrationsService.name);
+  private readonly audit: AuditService;
 
   constructor(
     @InjectQueue('calendar-sync') private readonly queue: Queue,
@@ -41,16 +46,30 @@ export class IntegrationsService {
     private readonly adapter: GoogleCalendarAdapter,
     private readonly sync: CalendarSyncService,
     private readonly config: ConfigService,
-  ) {}
+    private readonly credentialVault: ProviderCredentialVaultService,
+    private readonly googleOAuthState: GoogleOAuthStateService,
+  ) {
+    this.audit = new AuditService(prisma);
+  }
 
   // ---------- Listado (nunca expone credenciales) ----------
 
-  async list(tenantId: string, restaurantId: string) {
+  async list(
+    tenantId: string,
+    restaurantId: string,
+    actorUserId: string | null = null,
+  ) {
     await this.assertRestaurantInTenant(tenantId, restaurantId);
     const rows = await this.prisma.integration.findMany({
       where: { tenantId, restaurantId },
       orderBy: { createdAt: 'asc' },
     });
+    await this.recordCredentialAccess(
+      tenantId,
+      restaurantId,
+      rows.map(({ provider }) => provider),
+      actorUserId,
+    );
     return rows.map((r) => ({
       id: r.id,
       provider: r.provider,
@@ -69,11 +88,15 @@ export class IntegrationsService {
   async getGoogleAuthUrl(
     tenantId: string,
     restaurantId: string,
+    userId: string,
   ): Promise<{ url: string }> {
+    this.assertGoogleCalendarEnabled();
     await this.assertRestaurantInTenant(tenantId, restaurantId);
-    const state = Buffer.from(
-      JSON.stringify({ tenantId, restaurantId } satisfies ConnectState),
-    ).toString('base64url');
+    const state = await this.googleOAuthState.issue({
+      tenantId,
+      restaurantId,
+      userId,
+    });
     return { url: this.adapter.getAuthUrl(state) };
   }
 
@@ -84,20 +107,36 @@ export class IntegrationsService {
   async handleGoogleCallback(
     code?: string,
     state?: string,
+    principal?: SessionPrincipal,
   ): Promise<{ redirectUrl: string }> {
+    this.assertGoogleCalendarEnabled();
     if (!code || !state) {
       throw new BadRequestException('Faltan code o state en el callback OAuth');
     }
-    let connectState: ConnectState;
-    try {
-      connectState = JSON.parse(
-        Buffer.from(state, 'base64url').toString('utf8'),
-      ) as ConnectState;
-    } catch {
-      throw new BadRequestException('State OAuth inválido');
+    const connectState = await this.googleOAuthState.consume(state);
+    if (
+      !principal ||
+      principal.userId !== connectState.userId ||
+      principal.tenantId !== connectState.tenantId
+    ) {
+      throw new ForbiddenException(
+        'OAuth state belongs to another administrator',
+      );
     }
+    await this.assertRestaurantInTenant(
+      connectState.tenantId,
+      connectState.restaurantId,
+    );
 
     const { credentials, config } = await this.adapter.exchangeCode(code);
+    const sealedCredentials = this.credentialVault.seal(
+      {
+        tenantId: connectState.tenantId,
+        restaurantId: connectState.restaurantId,
+        provider: IntegrationProvider.GOOGLE_CALENDAR,
+      },
+      credentials as unknown as Record<string, unknown>,
+    );
     await this.prisma.integration.upsert({
       where: {
         restaurantId_provider: {
@@ -107,7 +146,9 @@ export class IntegrationsService {
       },
       update: {
         status: IntegrationStatus.CONNECTED,
-        credentials: credentials as unknown as object,
+        credentials: Prisma.JsonNull,
+        encryptedCredentials: sealedCredentials.encryptedCredentials,
+        credentialsKeyVersion: sealedCredentials.credentialsKeyVersion,
         config: config as unknown as object,
         lastError: null,
       },
@@ -116,7 +157,9 @@ export class IntegrationsService {
         restaurantId: connectState.restaurantId,
         provider: IntegrationProvider.GOOGLE_CALENDAR,
         status: IntegrationStatus.CONNECTED,
-        credentials: credentials as unknown as object,
+        credentials: Prisma.JsonNull,
+        encryptedCredentials: sealedCredentials.encryptedCredentials,
+        credentialsKeyVersion: sealedCredentials.credentialsKeyVersion,
         config: config as unknown as object,
       },
     });
@@ -127,7 +170,10 @@ export class IntegrationsService {
     // Sincronización inicial inmediata (no bloquea la respuesta del callback).
     await this.enqueueRestaurantSync(connectState.restaurantId, 0);
 
-    const webOrigin = this.config.get<string>('WEB_ORIGIN', 'http://localhost:3000');
+    const webOrigin = this.config.get<string>(
+      'WEB_ORIGIN',
+      'http://localhost:3000',
+    );
     return {
       redirectUrl:
         `${webOrigin}/tenants/${connectState.tenantId}` +
@@ -147,80 +193,30 @@ export class IntegrationsService {
     });
   }
 
-  // ---------- CalDAV: conexión directa (URL + credenciales) ----------
-
-  /**
-   * Conecta un calendario CalDAV (Nextcloud, iCloud, Zimbra...). A diferencia
-   * de Google, no hay OAuth: se guardan URL + usuario/contraseña y se valida
-   * con un primer REPORT al guardar.
-   */
-  async connectCalDav(
-    tenantId: string,
-    restaurantId: string,
-    dto: ConnectCalDavDto,
-  ) {
-    await this.assertRestaurantInTenant(tenantId, restaurantId);
-    try {
-      const url = new URL(dto.url);
-      if (!['http:', 'https:'].includes(url.protocol)) {
-        throw new BadRequestException(
-          'La URL CalDAV debe usar http o https',
-        );
-      }
-    } catch {
-      throw new BadRequestException('URL CalDAV inválida');
-    }
-
-    await this.prisma.integration.upsert({
-      where: {
-        restaurantId_provider: {
-          restaurantId,
-          provider: IntegrationProvider.CALDAV,
-        },
-      },
-      update: {
-        status: IntegrationStatus.CONNECTED,
-        credentials: {
-          calendarUrl: dto.url.trim(),
-          username: dto.username?.trim() ?? '',
-          password: dto.password ?? '',
-        } as unknown as object,
-        config: {} as unknown as object,
-        lastError: null,
-      },
-      create: {
-        tenantId,
-        restaurantId,
-        provider: IntegrationProvider.CALDAV,
-        status: IntegrationStatus.CONNECTED,
-        credentials: {
-          calendarUrl: dto.url.trim(),
-          username: dto.username?.trim() ?? '',
-          password: dto.password ?? '',
-        } as unknown as object,
-        config: {} as unknown as object,
-      },
-    });
-
-    this.logger.log(`CalDAV conectado para ${restaurantId}`);
-    // Sincronización inicial (valida la conexión real contra el servidor).
-    await this.enqueueRestaurantSync(restaurantId, 0);
-    return { ok: true };
-  }
-
   /** Sincronización manual (endpoint). */
   async syncNow(
     tenantId: string,
     restaurantId: string,
     integrationId: string,
+    actorUserId: string | null = null,
   ): Promise<SyncResult> {
+    this.assertGoogleCalendarEnabled();
     await this.assertRestaurantInTenant(tenantId, restaurantId);
     const integration = await this.prisma.integration.findFirst({
       where: { id: integrationId, tenantId, restaurantId },
     });
-    if (!integration) {
+    if (
+      !integration ||
+      integration.provider !== IntegrationProvider.GOOGLE_CALENDAR
+    ) {
       throw new NotFoundException(`Integración ${integrationId} no encontrada`);
     }
+    await this.recordCredentialAccess(
+      tenantId,
+      restaurantId,
+      [integration.provider],
+      actorUserId,
+    );
     return this.sync.syncRestaurant(restaurantId);
   }
 
@@ -232,23 +228,34 @@ export class IntegrationsService {
   async onReservationChanged(
     event: DomainEvent<{ reservationId: string; restaurantId?: string }>,
   ) {
+    if (!this.googleCalendarEnabled) return;
     try {
       const reservation = await this.prisma.reservation.findUnique({
         where: { id: event.payload.reservationId },
         select: { restaurantId: true },
       });
       if (!reservation) return;
+      const googleIntegration = await this.prisma.integration.findFirst({
+        where: {
+          restaurantId: reservation.restaurantId,
+          provider: IntegrationProvider.GOOGLE_CALENDAR,
+          status: IntegrationStatus.CONNECTED,
+        },
+        select: { id: true },
+      });
+      if (!googleIntegration) return;
       await this.enqueueRestaurantSync(reservation.restaurantId);
     } catch (err) {
       // La programación no debe romper la transición de la reserva.
-      this.logger.error(
-        `No se pudo encolar sync: ${(err as Error).message}`,
-      );
+      this.logger.error(`No se pudo encolar sync: ${(err as Error).message}`);
     }
   }
 
   /** Encola la sincronización de un restaurante (job deduplicado por restaurantId). */
-  async enqueueRestaurantSync(restaurantId: string, delay = EVENT_SYNC_DELAY_MS) {
+  async enqueueRestaurantSync(
+    restaurantId: string,
+    delay = EVENT_SYNC_DELAY_MS,
+  ) {
     await this.queue.add(
       'sync-restaurant',
       { restaurantId },
@@ -263,7 +270,10 @@ export class IntegrationsService {
     );
   }
 
-  private async assertRestaurantInTenant(tenantId: string, restaurantId: string) {
+  private async assertRestaurantInTenant(
+    tenantId: string,
+    restaurantId: string,
+  ) {
     const restaurant = await this.prisma.restaurant.findFirst({
       where: { id: restaurantId, tenantId },
     });
@@ -273,5 +283,38 @@ export class IntegrationsService {
       );
     }
     return restaurant;
+  }
+
+  private assertGoogleCalendarEnabled(): void {
+    if (!this.googleCalendarEnabled) {
+      throw new ServiceUnavailableException('Google Calendar is disabled');
+    }
+  }
+
+  private get googleCalendarEnabled(): boolean {
+    const value = this.config.get<string | boolean>('GOOGLE_CALENDAR_ENABLED');
+    return value === true || value === 'true';
+  }
+
+  private async recordCredentialAccess(
+    tenantId: string,
+    restaurantId: string,
+    providers: readonly IntegrationProvider[],
+    actorUserId: string | null,
+  ): Promise<void> {
+    try {
+      await this.audit.record({
+        tenantId,
+        actorUserId,
+        action: 'INTEGRATION_CREDENTIAL_ACCESS',
+        targetType: 'Restaurant',
+        targetId: restaurantId,
+        metadata: { providers },
+      });
+    } catch (error) {
+      this.logger.error(
+        `Audit write failed for INTEGRATION_CREDENTIAL_ACCESS: ${(error as Error).message}`,
+      );
+    }
   }
 }

@@ -1,0 +1,15 @@
+import { defineConfig, devices } from "@playwright/test";
+
+export default defineConfig({
+  testDir: "./test",
+  testMatch: "**/*.e2e-spec.ts",
+  use: {
+    ...devices["Desktop Chrome"],
+    baseURL: "http://127.0.0.1:3100",
+  },
+  webServer: {
+    command: "npm run dev -- --hostname 127.0.0.1 --port 3100",
+    url: "http://127.0.0.1:3100",
+    reuseExistingServer: false,
+  },
+});

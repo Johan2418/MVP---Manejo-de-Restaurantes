@@ -14,6 +14,9 @@ import { ChannelsModule } from './channels/channels.module';
 import { RemindersModule } from './reminders/reminders.module';
 import { IntegrationsModule } from './integrations/integrations.module';
 import { AnalyticsModule } from './analytics/analytics.module';
+import { AuditModule } from './audit/audit.module';
+import { AuthModule } from './auth/auth.module';
+import { OutboxModule } from './outbox/outbox.module';
 
 @Module({
   imports: [
@@ -34,6 +37,9 @@ import { AnalyticsModule } from './analytics/analytics.module';
     BullModule.registerQueue({ name: 'calendar-sync' }),
 
     PrismaModule,
+    AuditModule,
+    AuthModule,
+    OutboxModule,
     HealthModule,
     DomainEventsModule,
     RestaurantsModule,

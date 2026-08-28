@@ -1,7 +1,13 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { Channel, Conversation, Guest, Prisma, Restaurant } from '@prisma/client';
+import {
+  Channel,
+  Conversation,
+  Guest,
+  Prisma,
+  Restaurant,
+} from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { ReservationsService } from '../reservations/reservations.service';
+import { ReservationApplicationService } from '../reservations/reservation-application.service';
 
 /**
  * Chatbot por mensaje (Fase 5 — agente de chat WhatsApp/SMS).
@@ -40,7 +46,7 @@ export class ChatbotService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly reservations: ReservationsService,
+    private readonly reservations: ReservationApplicationService,
   ) {}
 
   /**
@@ -69,7 +75,11 @@ export class ChatbotService {
     const text = normalize(body);
 
     // Saludos
-    if (/(^|\s)(hola|holi|buenas|buenos dias|buenas tardes|buenas noches|hey|hi|hello)(\s|$|!)/.test(text)) {
+    if (
+      /(^|\s)(hola|holi|buenas|buenos dias|buenas tardes|buenas noches|hey|hi|hello)(\s|$|!)/.test(
+        text,
+      )
+    ) {
       return `¡Hola! Bienvenido a ${restaurant.name}. ${MENU}`;
     }
 
@@ -79,12 +89,19 @@ export class ChatbotService {
     }
 
     // Reserva
-    if (/\b(reservar|reserva|mesa|reservacion|reservación|reservas)\b/.test(text) && !/\b(cancelar|cancelo)\b/.test(text)) {
+    if (
+      /\b(reservar|reserva|mesa|reservacion|reservación|reservas)\b/.test(
+        text,
+      ) &&
+      !/\b(cancelar|cancelo)\b/.test(text)
+    ) {
       return this.startBooking(conversation);
     }
 
     // Ayuda / menú
-    if (/\b(menu|ayuda|opciones|que puedes hacer|qué puedes hacer)\b/.test(text)) {
+    if (
+      /\b(menu|ayuda|opciones|que puedes hacer|qué puedes hacer)\b/.test(text)
+    ) {
       return MENU;
     }
 
@@ -186,30 +203,36 @@ export class ChatbotService {
       return MENU;
     }
 
-    const [y, m, d] = draft.date.split('-').map(Number);
-    const [hh, mm] = draft.time.split(':').map(Number);
-    const startsAt = new Date(y, m - 1, d, hh, mm).toISOString();
+    const startsAtLocal = `${draft.date}T${draft.time}`;
 
     try {
-      await this.reservations.create(restaurant.tenantId, restaurant.id, {
-        guestName: draft.name ?? guest.name,
-        guestPhone: guest.phone,
-        startsAt,
+      const result = await this.reservations.create({
+        tenantId: restaurant.tenantId,
+        restaurantId: restaurant.id,
+        guest: { name: draft.name ?? guest.name, phone: guest.phone },
+        startsAtLocal,
         partySize: draft.partySize,
         channel: channel === Channel.WHATSAPP ? Channel.WHATSAPP : Channel.SMS,
-        status: 'REQUESTED',
-        customerNotes: 'Creada por chatbot (WhatsApp/SMS)',
       });
+      if (result.kind === 'alternatives') {
+        await this.clearState(conversation.id);
+        const alternatives = result.slots
+          .map(({ startsAtLocal: slot }) => slot.slice(11))
+          .join(', ');
+        return alternatives
+          ? `Ese horario ya no está disponible. Puedes intentar a las ${alternatives}.`
+          : 'Ese horario ya no está disponible. Escribe "Reservar" para intentar otro día.';
+      }
     } catch (err) {
       await this.clearState(conversation.id);
-      this.logger.warn(
-        `Chatbot: reserva no creada: ${(err as Error).message}`,
-      );
+      this.logger.warn(`Chatbot: reserva no creada: ${(err as Error).message}`);
       return 'No pude crear la reserva con esos datos. Revisa la fecha/hora (no debe estar en el pasado) y vuelve a intentarlo con "Reservar".';
     }
 
     await this.clearState(conversation.id);
-    const when = new Date(startsAt).toLocaleString('es-EC', {
+    const when = new Date(
+      `${draft.date}T${draft.time}:00-05:00`,
+    ).toLocaleString('es-EC', {
       timeZone: restaurant.timezone,
       weekday: 'long',
       day: 'numeric',
@@ -247,7 +270,8 @@ export class ChatbotService {
       where: { restaurantId, enabled: true },
       orderBy: [{ dayOfWeek: 'asc' }, { openTime: 'asc' }],
     });
-    if (hours.length === 0) return 'Lo sentimos, no tenemos horarios publicados todavía.';
+    if (hours.length === 0)
+      return 'Lo sentimos, no tenemos horarios publicados todavía.';
 
     const byDay = new Map<number, string[]>();
     for (const h of hours) {

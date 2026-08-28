@@ -26,6 +26,12 @@ model Tenant {
   reservations  Reservation[]
   conversations Conversation[]
   integrations  Integration[]
+  memberships   TenantMembership[]
+  auditEvents   AuditEvent[]
+  providerEvents ProviderEvent[]
+  externalSyncRecords ExternalSyncRecord[]
+  callSessions  CallSession[]
+  callEvents    CallEvent[]
 
   @@map("tenants")
 }
@@ -36,9 +42,14 @@ model Restaurant {
   tenantId              String
   tenant                Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
+  /// Opaque, opt-in public booking address. Existing internal restaurants stay private.
+  bookingSlug String? @unique
+
   name                   String
   timezone               String   @default("America/Guayaquil")
   defaultDurationMinutes Int      @default(90)
+  minimumLeadMinutes     Int      @default(60)
+  maxPartySize           Int      @default(12)
 
   /// Teléfono real del restaurante (para reenvío de llamadas en el IVR).
   phone String?
@@ -63,10 +74,31 @@ model Restaurant {
   openingHours  OpeningHour[]
   conversations Conversation[]
   integrations  Integration[]
+  publicBookingIdempotency PublicBookingIdempotency[]
 
   @@unique([tenantId, name])
   @@index([tenantId])
   @@map("restaurants")
+}
+
+model PublicBookingIdempotency {
+  id             String     @id @default(cuid())
+  restaurantId   String
+  restaurant     Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  scope          String
+  idempotencyKey String
+  requestHash    String
+  responseStatus Int
+  responseBody   Json
+  reservationId  String?
+  createdAt      DateTime   @default(now())
+  completedAt    DateTime   @default(now())
+  expiresAt      DateTime
+
+  @@unique([scope, idempotencyKey])
+  @@index([restaurantId, createdAt])
+  @@index([expiresAt])
+  @@map("public_booking_idempotency")
 }
 
 /// Horario de apertura por día de la semana (varias filas por día: almuerzo + cena).
@@ -196,10 +228,24 @@ enum MessageDirection {
 
 /// Estado de entrega de un mensaje saliente (reportado por el proveedor).
 enum MessageStatus {
+  QUEUED
   SENT
   DELIVERED
   READ
   FAILED
+}
+
+/// Roles granted to internal restaurant staff through a tenant membership.
+enum UserRole {
+  ADMIN
+  STAFF
+}
+
+/// Automation lifecycle for a conversation. HUMAN_HANDOFF pauses bot actions.
+enum ConversationAutomationState {
+  BOT_ACTIVE
+  HUMAN_HANDOFF
+  CLOSED
 }
 
 /// Hilo de interacción por canal con un cliente (Fase 2 — Canales).
@@ -224,6 +270,7 @@ model Conversation {
   providerThreadId String?
 
   status ConversationStatus @default(OPEN)
+  automationState ConversationAutomationState @default(BOT_ACTIVE)
 
   /// Estado del chatbot (Fase 5): flujo de reserva en curso, etc.
   metadata Json?
@@ -236,8 +283,10 @@ model Conversation {
   updatedAt      DateTime @updatedAt
 
   messages Message[]
+  callSessions CallSession[]
 
   @@unique([restaurantId, channel, channelAddress, peerAddress])
+  @@unique([id, tenantId])
   @@index([tenantId])
   @@index([restaurantId, lastMessageAt])
   @@map("conversations")
@@ -292,8 +341,12 @@ model Integration {
   provider IntegrationProvider
   status   IntegrationStatus      @default(DISCONNECTED)
 
-  /// Tokens/credenciales del proveedor (JSON privado, no exponer).
+  /// Legacy credentials retained solely for additive data migration.
   credentials Json?
+  /// Authenticated ciphertext for provider credentials. Never expose this field.
+  encryptedCredentials Bytes?
+  /// Key version used to encrypt `encryptedCredentials`.
+  credentialsKeyVersion Int?
   /// Configuración del usuario (ej. { calendarId: "primary" }).
   config Json?
 
@@ -308,18 +361,177 @@ model Integration {
   @@map("integrations")
 }
 
+/// Opaque, server-side context for a one-time Google OAuth redirect.
+model GoogleOAuthState {
+  id           String    @id @default(cuid())
+  stateHash    String    @unique
+  purpose      String
+  tenantId     String
+  restaurantId String
+  userId       String
+  expiresAt    DateTime
+  consumedAt   DateTime?
+  createdAt    DateTime  @default(now())
+
+  @@index([expiresAt])
+  @@index([tenantId, restaurantId])
+  @@map("google_oauth_states")
+}
+
+/// Identity used by internal staff to authenticate to the pilot.
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  memberships TenantMembership[]
+  auditEvents AuditEvent[]
+
+  @@map("users")
+}
+
+/// Tenant-scoped authorization of an internal user.
+model TenantMembership {
+  id        String   @id @default(cuid())
+  tenantId  String
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role      UserRole @default(STAFF)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, userId])
+  @@index([userId])
+  @@map("tenant_memberships")
+}
+
+/// Immutable security and operational audit trail.
+model AuditEvent {
+  id          String    @id @default(cuid())
+  tenantId    String
+  tenant      Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  actorUserId String?
+  actorUser   User?     @relation(fields: [actorUserId], references: [id], onDelete: Restrict)
+  action      String
+  targetType  String
+  targetId    String
+  metadata    Json
+  occurredAt  DateTime  @default(now())
+
+  @@index([tenantId, occurredAt])
+  @@index([tenantId, targetType, targetId])
+  @@map("audit_events")
+}
+
+/// Idempotently received webhook or provider event payload.
+model ProviderEvent {
+  id         String   @id @default(cuid())
+  tenantId   String
+  tenant     Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  provider   String
+  externalId String
+  eventType  String
+  receivedAt DateTime @default(now())
+  payload    Json
+
+  @@unique([provider, externalId, eventType])
+  @@index([tenantId, receivedAt])
+  @@map("provider_events")
+}
+
+/// Outbound provider mapping owned by the local CRM aggregate.
+model ExternalSyncRecord {
+  id            String   @id @default(cuid())
+  tenantId      String
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  provider      String
+  aggregateType String
+  aggregateId   String
+  externalId    String
+  version       Int
+  /// Short-lived fence held while a worker performs the provider call.
+  syncLeaseToken String?
+  syncLeaseExpiresAt DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([provider, aggregateType, aggregateId])
+  @@index([tenantId, aggregateType, aggregateId])
+  @@index([syncLeaseExpiresAt])
+  @@map("external_sync_records")
+}
+
+/// Provider call lifecycle, independent from message delivery identifiers.
+model CallSession {
+  id             String   @id @default(cuid())
+  tenantId       String
+  tenant         Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId, tenantId], references: [id, tenantId], onDelete: Cascade)
+  providerCallId String   @unique
+  consentedAt    DateTime?
+  outcome        String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  events CallEvent[]
+
+  @@index([tenantId, createdAt])
+  @@index([conversationId, tenantId])
+  @@unique([id, tenantId])
+  @@map("call_sessions")
+}
+
+/// Ordered events recorded while a call session is active.
+model CallEvent {
+  id            String      @id @default(cuid())
+  tenantId      String
+  tenant        Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  callSessionId String
+  callSession   CallSession @relation(fields: [callSessionId, tenantId], references: [id, tenantId], onDelete: Cascade)
+  sequence      Int
+  kind          String
+  payload       Json
+  occurredAt    DateTime    @default(now())
+
+  @@unique([callSessionId, sequence])
+  @@index([tenantId, occurredAt])
+  @@map("call_events")
+}
+
 /// Registro persistido de eventos de dominio (patrón outbox, Fase 3).
 /// El bus sigue emitiendo en memoria; este registro garantiza trazabilidad y
 /// permite reprocesar eventos sin perderlos si el proceso se reinicia.
 model OutboxEvent {
-  id          String   @id @default(cuid())
-  name        String
-  tenantId    String
-  payload     Json
-  status      String   @default("PENDING") // PENDING | PROCESSED
-  createdAt   DateTime @default(now())
-  processedAt DateTime?
+  /// Legacy client identity retained for additive compatibility.
+  id            String   @id @default(cuid())
+  /// Legacy client event name retained for additive compatibility.
+  name          String
+  tenantId      String
+  aggregateType String   @default("Legacy")
+  aggregateId   String   @default("")
+  /// Legacy client timestamp retained for additive compatibility.
+  createdAt     DateTime @default(now())
+  /// Shared durable-event envelope fields for new producers and dispatchers.
+  eventId       String?  @unique
+  eventType     String?
+  occurredAt    DateTime?
+  version       Int      @default(1)
+  payload       Json
+  status        String   @default("QUEUED")
+  attempts      Int      @default(0)
+  availableAt   DateTime @default(now())
+  lastError     String?
+  processedAt   DateTime?
+  /// Cryptographically random fence for the current PROCESSING lease owner.
+  processingToken String?
 
+  @@index([status, availableAt])
   @@index([status, createdAt])
+  @@index([tenantId, aggregateType, aggregateId])
   @@map("outbox_events")
 }

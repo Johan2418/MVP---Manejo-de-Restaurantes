@@ -1,0 +1,110 @@
+{
+  "src/analytics/analytics.service.ts": {
+    "prettier/prettier": {
+      "count": 3
+    }
+  },
+  "src/channels/chatbot.service.ts": {
+    "@typescript-eslint/no-unnecessary-type-assertion": {
+      "count": 1
+    },
+    "@typescript-eslint/no-unused-vars": {
+      "count": 3
+    }
+  },
+  "src/channels/voice-ai.service.ts": {
+    "@typescript-eslint/no-base-to-string": {
+      "count": 2
+    },
+    "@typescript-eslint/no-unnecessary-type-assertion": {
+      "count": 2
+    },
+    "@typescript-eslint/no-unsafe-assignment": {
+      "count": 4
+    },
+    "@typescript-eslint/no-unsafe-member-access": {
+      "count": 4
+    },
+    "prettier/prettier": {
+      "count": 5
+    }
+  },
+  "src/guests/guests.module.ts": {
+    "prettier/prettier": {
+      "count": 1
+    }
+  },
+  "src/integrations/calendar/caldav.adapter.ts": {
+    "@typescript-eslint/require-await": {
+      "count": 1
+    },
+    "prettier/prettier": {
+      "count": 14
+    }
+  },
+  "src/integrations/calendar/calendar-adapter.factory.ts": {
+    "@typescript-eslint/no-redundant-type-constituents": {
+      "count": 3
+    }
+  },
+  "src/integrations/calendar/calendar-sync.processor.ts": {
+    "prettier/prettier": {
+      "count": 2
+    }
+  },
+  "src/integrations/calendar/calendar-sync.service.ts": {
+    "@typescript-eslint/no-unnecessary-type-assertion": {
+      "count": 3
+    },
+    "prettier/prettier": {
+      "count": 6
+    }
+  },
+  "src/integrations/calendar/calendar.adapter.ts": {
+    "prettier/prettier": {
+      "count": 2
+    }
+  },
+  "src/integrations/calendar/google-calendar.adapter.ts": {
+    "@typescript-eslint/unbound-method": {
+      "count": 1
+    },
+    "prettier/prettier": {
+      "count": 3
+    }
+  },
+  "src/integrations/integrations.service.ts": {
+    "@typescript-eslint/no-unnecessary-type-assertion": {
+      "count": 8
+    },
+    "@typescript-eslint/no-unused-vars": {
+      "count": 1
+    }
+  },
+  "src/restaurants/dto/create-restaurant.dto.ts": {
+    "prettier/prettier": {
+      "count": 1
+    }
+  },
+  "src/restaurants/dto/create-tenant.dto.ts": {
+    "prettier/prettier": {
+      "count": 1
+    }
+  },
+  "src/tables/tables.service.ts": {
+    "prettier/prettier": {
+      "count": 1
+    }
+  },
+  "test/app.e2e-spec.ts": {
+    "@typescript-eslint/no-unsafe-assignment": {
+      "count": 1
+    },
+    "@typescript-eslint/no-unsafe-call": {
+      "count": 1
+    },
+    "@typescript-eslint/no-unsafe-member-access": {
+      "count": 6
+    }
+  }
+}

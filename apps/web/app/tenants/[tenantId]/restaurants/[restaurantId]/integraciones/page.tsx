@@ -2,13 +2,12 @@
 
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import type { Integration } from "@/lib/types";
 
 const PROVIDER_LABELS: Record<string, string> = {
   GOOGLE_CALENDAR: "Google Calendar",
-  CALDAV: "CalDAV (Nextcloud, iCloud, Zimbra…)",
   CRM_HUBSPOT: "CRM",
 };
 
@@ -28,7 +27,6 @@ function formatDate(iso: string | null): string {
     minute: "2-digit",
   });
 }
-
 export default function IntegracionesPage() {
   const { tenantId, restaurantId } = useParams<{
     tenantId: string;
@@ -65,13 +63,10 @@ export default function IntegracionesPage() {
       setNotice(
         "Google Calendar conectado. La sincronización inicial ya está en marcha.",
       );
-    } else if (searchParams.get("connected") === "caldav") {
-      setNotice("CalDAV conectado. La sincronización inicial ya está en marcha.");
     }
   }, [searchParams]);
 
   const google = integrations.find((i) => i.provider === "GOOGLE_CALENDAR");
-  const caldav = integrations.find((i) => i.provider === "CALDAV");
 
   async function connectGoogle() {
     setBusy(true);
@@ -110,7 +105,7 @@ export default function IntegracionesPage() {
     }
   }
 
-  async function disconnect(provider: "google" | "caldav") {
+  async function disconnect(provider: "google") {
     setBusy(true);
     setError(null);
     try {
@@ -191,26 +186,6 @@ export default function IntegracionesPage() {
               </p>
             </section>
           )}
-
-          {/* ---- CalDAV ---- */}
-          {caldav ? (
-            <ConnectedCard
-              integration={caldav}
-              busy={busy}
-              onSync={() => sync(caldav)}
-              onDisconnect={() => disconnect("caldav")}
-            />
-          ) : (
-            <CalDavConnectCard
-              base={base}
-              busy={busy}
-              onConnected={async () => {
-                await load();
-              }}
-              onBusy={setBusy}
-              onError={setError}
-            />
-          )}
         </div>
       )}
     </main>
@@ -279,90 +254,3 @@ function ConnectedCard({
   );
 }
 
-function CalDavConnectCard({
-  base,
-  busy,
-  onConnected,
-  onBusy,
-  onError,
-}: {
-  base: string;
-  busy: boolean;
-  onConnected: () => Promise<void>;
-  onBusy: (b: boolean) => void;
-  onError: (msg: string | null) => void;
-}) {
-  const [url, setUrl] = useState("");
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-
-  async function onSubmit(e: FormEvent) {
-    e.preventDefault();
-    onBusy(true);
-    onError(null);
-    try {
-      await api(`${base}/integrations/caldav/connect`, {
-        method: "POST",
-        body: JSON.stringify({ url, username: username || undefined, password: password || undefined }),
-      });
-      setUrl("");
-      setUsername("");
-      setPassword("");
-      await onConnected();
-    } catch (err) {
-      onError((err as Error).message);
-    } finally {
-      onBusy(false);
-    }
-  }
-
-  return (
-    <section className="rounded-lg border border-gray-200 p-5">
-      <p className="font-medium">CalDAV (Nextcloud, iCloud, Zimbra…)</p>
-      <p className="mt-1 text-sm text-gray-600">
-        Conecta cualquier servidor CalDAV con su URL y credenciales. La
-        sincronización es idéntica a Google Calendar: cada reserva confirmada
-        es un evento y los cambios externos se aplican a la agenda.
-      </p>
-      <form onSubmit={onSubmit} className="mt-4 grid gap-3 sm:grid-cols-3">
-        <label className="flex flex-col gap-1 text-xs text-gray-600 sm:col-span-3">
-          URL del calendario
-          <input
-            required
-            type="url"
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            placeholder="https://dav.example.com/calendars/reservas/"
-            className="rounded-md border border-gray-300 px-2 py-1.5 text-sm outline-none focus:border-gray-500"
-          />
-        </label>
-        <label className="flex flex-col gap-1 text-xs text-gray-600">
-          Usuario
-          <input
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-            autoComplete="off"
-            className="rounded-md border border-gray-300 px-2 py-1.5 text-sm outline-none focus:border-gray-500"
-          />
-        </label>
-        <label className="flex flex-col gap-1 text-xs text-gray-600">
-          Contraseña / app-password
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            autoComplete="new-password"
-            className="rounded-md border border-gray-300 px-2 py-1.5 text-sm outline-none focus:border-gray-500"
-          />
-        </label>
-        <button
-          type="submit"
-          disabled={busy}
-          className="self-end rounded-md bg-gray-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-gray-700 disabled:opacity-50"
-        >
-          {busy ? "Conectando…" : "Conectar CalDAV"}
-        </button>
-      </form>
-    </section>
-  );
-}

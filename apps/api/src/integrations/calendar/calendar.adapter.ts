@@ -1,14 +1,14 @@
 /**
  * Contrato de adaptadores de calendario (Fase 4 — Integraciones).
  *
- * El objetivo del plan es un proveedor intercambiable: Google Calendar y
- * CalDAV hoy, Outlook mañana, con la misma interfaz. La sincronización 2-way
- * usa solo estos métodos.
+ * The pilot exposes Google Calendar as an outbound-only mirror. The adapter
+ * can query legacy events strictly to identify an existing external event, but
+ * provider data must never be used as a reservation command.
  */
 
 /**
- * Credenciales guardadas en `Integration.credentials` (JSON privado, nunca se
- * exponen por la API REST).
+ * Credentials are opened by the provider vault only for an in-memory adapter
+ * context; they are never stored in `Integration.credentials`.
  *
  * - OAuth (Google): `accessToken` + `refreshToken` + `expiresAt`.
  * - Acceso directo (CalDAV): `calendarUrl` + `username` + `password`.
@@ -67,20 +67,27 @@ export interface CalendarAdapter {
   }>;
 
   /** Renueva el access token si está por expirar; devuelve credenciales nuevas. */
-  refreshIfExpired(credentials: CalendarCredentials): Promise<CalendarCredentials>;
+  refreshIfExpired(
+    credentials: CalendarCredentials,
+  ): Promise<CalendarCredentials>;
 
   /** Eventos del calendario en la ventana [timeMin, timeMax) (ISO). */
   listEvents(
     ctx: CalendarSyncContext,
     timeMin: string,
     timeMax: string,
+    signal?: AbortSignal,
   ): Promise<CalendarEvent[]>;
 
   /**
    * Inserta o actualiza el evento vinculado a la reserva (busca por
    * `reservationId`). Devuelve el evento con su id/href.
    */
-  upsertEvent(ctx: CalendarSyncContext, event: CalendarEvent): Promise<CalendarEvent>;
+  upsertEvent(
+    ctx: CalendarSyncContext,
+    event: CalendarEvent,
+    signal?: AbortSignal,
+  ): Promise<CalendarEvent>;
 
   /** Elimina el evento del calendario. */
   deleteEvent(ctx: CalendarSyncContext, eventId: string): Promise<void>;
@@ -90,5 +97,5 @@ export interface CalendarAdapter {
 export const CALENDAR_ADAPTERS = 'CALENDAR_ADAPTERS';
 
 /** Proveedores de calendario soportados por la sincronización. */
-export const CALENDAR_PROVIDERS = ['GOOGLE_CALENDAR', 'CALDAV'] as const;
+export const CALENDAR_PROVIDERS = ['GOOGLE_CALENDAR'] as const;
 export type CalendarProvider = (typeof CALENDAR_PROVIDERS)[number];

@@ -13,13 +13,10 @@ import {
   Restaurant,
   ReservationStatus,
 } from '@prisma/client';
-import {
-  DOMAIN_EVENTS,
-  TenantId,
-} from '@reservas/shared';
+import { DOMAIN_EVENTS, TenantId } from '@reservas/shared';
 import { DomainEventsService } from '../domain-events/domain-events.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { ReservationsService } from '../reservations/reservations.service';
+import { ReservationApplicationService } from '../reservations/reservation-application.service';
 import { ChatbotService } from './chatbot.service';
 import { reminderCallTwiML } from './twiml';
 import { TwilioService } from './twilio.service';
@@ -113,7 +110,7 @@ export class ChannelsService {
     private readonly prisma: PrismaService,
     private readonly domainEvents: DomainEventsService,
     private readonly twilio: TwilioService,
-    private readonly reservations: ReservationsService,
+    private readonly reservations: ReservationApplicationService,
     private readonly config: ConfigService,
     private readonly chatbot: ChatbotService,
   ) {}
@@ -121,7 +118,9 @@ export class ChannelsService {
   // ---------- Resolución de restaurante por número Twilio ----------
 
   /** El número Twilio debe estar asignado a un restaurante (campo twilioPhoneNumber). */
-  async resolveRestaurantByTwilioNumber(to: string): Promise<Restaurant | null> {
+  async resolveRestaurantByTwilioNumber(
+    to: string,
+  ): Promise<Restaurant | null> {
     const normalized = stripChannelPrefix(to);
     return this.prisma.restaurant.findUnique({
       where: { twilioPhoneNumber: normalized },
@@ -137,9 +136,7 @@ export class ChannelsService {
    * Idempotente: si el MessageSid ya se procesó (reintento de Twilio), devuelve
    * el resultado existente sin volver a procesar.
    */
-  async handleInboundMessage(
-    payload: InboundMessagePayload,
-  ): Promise<{
+  async handleInboundMessage(payload: InboundMessagePayload): Promise<{
     restaurant: Restaurant;
     conversation: Conversation;
     message: Message;
@@ -187,13 +184,17 @@ export class ChannelsService {
 
     await this.touchConversation(conversation.id, 1);
 
-    this.domainEvents.emit(DOMAIN_EVENTS.GUEST_REPLIED, restaurant.tenantId as TenantId, {
-      conversationId: conversation.id,
-      messageId: message.id,
-      channel,
-      body: message.body,
-      from,
-    });
+    this.domainEvents.emit(
+      DOMAIN_EVENTS.GUEST_REPLIED,
+      restaurant.tenantId as TenantId,
+      {
+        conversationId: conversation.id,
+        messageId: message.id,
+        channel,
+        body: message.body,
+        from,
+      },
+    );
 
     // Fase 3: confirmar/cancelar reservas por mensaje ("1" / "2").
     const intentReply = await this.processIntent(
@@ -248,7 +249,11 @@ export class ChannelsService {
     if (!restaurant) return null;
 
     const from = stripChannelPrefix(payload.from);
-    const guest = await this.upsertGuest(restaurant.tenantId, from, Channel.PHONE);
+    const guest = await this.upsertGuest(
+      restaurant.tenantId,
+      from,
+      Channel.PHONE,
+    );
     const conversation = await this.getOrCreateConversation({
       restaurant,
       guest,
@@ -267,11 +272,15 @@ export class ChannelsService {
     });
     await this.touchConversation(conversation.id, 1);
 
-    this.domainEvents.emit(DOMAIN_EVENTS.CALL_RECEIVED, restaurant.tenantId as TenantId, {
-      conversationId: conversation.id,
-      callSid: payload.callSid,
-      from,
-    });
+    this.domainEvents.emit(
+      DOMAIN_EVENTS.CALL_RECEIVED,
+      restaurant.tenantId as TenantId,
+      {
+        conversationId: conversation.id,
+        callSid: payload.callSid,
+        from,
+      },
+    );
 
     return { restaurant, conversation };
   }
@@ -287,7 +296,11 @@ export class ChannelsService {
     if (!restaurant) return null;
 
     const from = stripChannelPrefix(payload.from);
-    const guest = await this.upsertGuest(restaurant.tenantId, from, Channel.PHONE);
+    const guest = await this.upsertGuest(
+      restaurant.tenantId,
+      from,
+      Channel.PHONE,
+    );
     const conversation = await this.getOrCreateConversation({
       restaurant,
       guest,
@@ -307,17 +320,25 @@ export class ChannelsService {
     });
     await this.touchConversation(conversation.id, 1);
 
-    this.domainEvents.emit(DOMAIN_EVENTS.GUEST_REPLIED, restaurant.tenantId as TenantId, {
-      conversationId: conversation.id,
-      messageId: message.id,
-      channel: Channel.PHONE,
-      body: message.body,
-      from,
-    });
-    this.domainEvents.emit(DOMAIN_EVENTS.CALL_ENDED, restaurant.tenantId as TenantId, {
-      conversationId: conversation.id,
-      callSid: payload.callSid,
-    });
+    this.domainEvents.emit(
+      DOMAIN_EVENTS.GUEST_REPLIED,
+      restaurant.tenantId as TenantId,
+      {
+        conversationId: conversation.id,
+        messageId: message.id,
+        channel: Channel.PHONE,
+        body: message.body,
+        from,
+      },
+    );
+    this.domainEvents.emit(
+      DOMAIN_EVENTS.CALL_ENDED,
+      restaurant.tenantId as TenantId,
+      {
+        conversationId: conversation.id,
+        callSid: payload.callSid,
+      },
+    );
 
     return { restaurant, conversation };
   }
@@ -352,39 +373,49 @@ export class ChannelsService {
     const intent = parseReplyIntent(body);
     if (!intent) return null;
 
-    const reservation = await this.findUpcomingReservation(restaurant.id, guest.id);
+    const reservation = await this.findUpcomingReservation(
+      restaurant.id,
+      guest.id,
+    );
     if (!reservation) return null;
 
     let replyText: string | null = null;
 
     if (intent === 'cancel') {
       if (reservation.status === ReservationStatus.CANCELLED) return null;
-      await this.reservations.transition(
-        restaurant.tenantId,
-        restaurant.id,
-        reservation.id,
-        { status: ReservationStatus.CANCELLED },
+      await this.reservations.cancel({
+        tenantId: restaurant.tenantId,
+        restaurantId: restaurant.id,
+        reservationId: reservation.id,
+        reason: `Guest cancellation through ${channel}`,
+      });
+      this.domainEvents.emitCommitted(
+        DOMAIN_EVENTS.RESERVATION_CANCELLED,
+        restaurant.tenantId as TenantId,
+        { reservationId: reservation.id, restaurantId: restaurant.id },
       );
       replyText = `Hemos cancelado su reserva en ${restaurant.name}. ¡Esperamos verle pronto!`;
     } else {
       if (reservation.status === ReservationStatus.CONFIRMED) {
-        replyText =
-          `¡Confirmado! Su reserva en ${restaurant.name} para ${this.formatSlot(
-            reservation,
-            restaurant,
-          )} sigue vigente. ¡Le esperamos!`;
+        replyText = `¡Confirmado! Su reserva en ${restaurant.name} para ${this.formatSlot(
+          reservation,
+          restaurant,
+        )} sigue vigente. ¡Le esperamos!`;
       } else if (reservation.status === ReservationStatus.REQUESTED) {
-        await this.reservations.transition(
-          restaurant.tenantId,
-          restaurant.id,
-          reservation.id,
-          { status: ReservationStatus.CONFIRMED },
+        await this.reservations.confirm({
+          tenantId: restaurant.tenantId,
+          restaurantId: restaurant.id,
+          reservationId: reservation.id,
+        });
+        this.domainEvents.emitCommitted(
+          DOMAIN_EVENTS.RESERVATION_CONFIRMED,
+          restaurant.tenantId as TenantId,
+          { reservationId: reservation.id, restaurantId: restaurant.id },
         );
-        replyText =
-          `¡Gracias! Su reserva en ${restaurant.name} para ${this.formatSlot(
-            reservation,
-            restaurant,
-          )} quedó confirmada.`;
+        replyText = `¡Gracias! Su reserva en ${restaurant.name} para ${this.formatSlot(
+          reservation,
+          restaurant,
+        )} quedó confirmada.`;
       } else {
         return null;
       }
@@ -396,9 +427,7 @@ export class ChannelsService {
       await this.sendToGuest(restaurant.id, guest.id, channel, replyText);
     } catch (err) {
       // El mensaje fallido ya quedó registrado en la conversación (panel).
-      this.logger.warn(
-        `Auto-respuesta no enviada: ${(err as Error).message}`,
-      );
+      this.logger.warn(`Auto-respuesta no enviada: ${(err as Error).message}`);
     }
     return replyText;
   }
@@ -543,8 +572,14 @@ export class ChannelsService {
 
   /** Envía por Twilio y persiste el mensaje OUTBOUND (FAILED si falla). */
   private async sendOutbound(conversation: Conversation, body: string) {
-    const from = addressWithPrefix(conversation.channel, conversation.channelAddress);
-    const to = addressWithPrefix(conversation.channel, conversation.peerAddress);
+    const from = addressWithPrefix(
+      conversation.channel,
+      conversation.channelAddress,
+    );
+    const to = addressWithPrefix(
+      conversation.channel,
+      conversation.peerAddress,
+    );
 
     let providerSid: string | undefined;
     let status: Message['status'] = 'SENT';
@@ -708,7 +743,11 @@ export class ChannelsService {
     if (!restaurant) return null;
 
     const from = stripChannelPrefix(payload.from);
-    const guest = await this.upsertGuest(restaurant.tenantId, from, Channel.PHONE);
+    const guest = await this.upsertGuest(
+      restaurant.tenantId,
+      from,
+      Channel.PHONE,
+    );
     const conversation = await this.getOrCreateConversation({
       restaurant,
       guest,
@@ -728,17 +767,25 @@ export class ChannelsService {
     });
     await this.touchConversation(conversation.id, 1);
 
-    this.domainEvents.emit(DOMAIN_EVENTS.GUEST_REPLIED, restaurant.tenantId as TenantId, {
-      conversationId: conversation.id,
-      messageId: message.id,
-      channel: Channel.PHONE,
-      body: message.body,
-      from,
-    });
-    this.domainEvents.emit(DOMAIN_EVENTS.CALL_ENDED, restaurant.tenantId as TenantId, {
-      conversationId: conversation.id,
-      callSid: payload.callSid,
-    });
+    this.domainEvents.emit(
+      DOMAIN_EVENTS.GUEST_REPLIED,
+      restaurant.tenantId as TenantId,
+      {
+        conversationId: conversation.id,
+        messageId: message.id,
+        channel: Channel.PHONE,
+        body: message.body,
+        from,
+      },
+    );
+    this.domainEvents.emit(
+      DOMAIN_EVENTS.CALL_ENDED,
+      restaurant.tenantId as TenantId,
+      {
+        conversationId: conversation.id,
+        callSid: payload.callSid,
+      },
+    );
 
     const replyText = await this.processIntent(
       restaurant,
@@ -803,7 +850,10 @@ export class ChannelsService {
     return conversation;
   }
 
-  private async assertRestaurantInTenant(tenantId: string, restaurantId: string) {
+  private async assertRestaurantInTenant(
+    tenantId: string,
+    restaurantId: string,
+  ) {
     const restaurant = await this.prisma.restaurant.findFirst({
       where: { id: restaurantId, tenantId },
     });
