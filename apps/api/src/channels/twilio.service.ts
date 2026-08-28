@@ -14,7 +14,7 @@ import twilio from 'twilio';
 export class TwilioService {
   private readonly client: twilio.Twilio | null = null;
 
-  constructor(config: ConfigService) {
+  constructor(private readonly config: ConfigService) {
     const accountSid = config.get<string>('TWILIO_ACCOUNT_SID');
     const authToken = config.get<string>('TWILIO_AUTH_TOKEN');
     if (accountSid && authToken) {
@@ -24,6 +24,42 @@ export class TwilioService {
 
   get isConfigured(): boolean {
     return this.client !== null;
+  }
+
+  get isWebhookIngressEnabled(): boolean {
+    return this.enabled && Boolean(this.authToken);
+  }
+
+  validateWebhookSignature(input: {
+    originalUrl: string;
+    signature: string;
+    params: Record<string, unknown>;
+  }): boolean {
+    const authToken = this.authToken;
+    if (!this.enabled || !authToken) return false;
+
+    return twilio.validateRequest(
+      authToken,
+      input.signature,
+      this.canonicalWebhookUrl(input.originalUrl),
+      input.params,
+    );
+  }
+
+  private get enabled(): boolean {
+    const value = this.config.get<string | boolean>('TWILIO_ENABLED');
+    return value === true || value === 'true';
+  }
+
+  private get authToken(): string | undefined {
+    return this.config.get<string>('TWILIO_AUTH_TOKEN')?.trim();
+  }
+
+  private canonicalWebhookUrl(originalUrl: string): string {
+    const publicUrl = this.config
+      .getOrThrow<string>('API_PUBLIC_URL')
+      .replace(/\/$/, '');
+    return `${publicUrl}${originalUrl}`;
   }
 
   /**

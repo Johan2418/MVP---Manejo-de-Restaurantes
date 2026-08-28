@@ -1,20 +1,22 @@
-import { Body, Controller, Get, Post } from '@nestjs/common';
-import { CreateTenantDto } from './dto/create-tenant.dto';
+import { Controller, Get, UseGuards } from '@nestjs/common';
+import type { SessionPrincipal } from '../auth/auth.types';
+import { CurrentPrincipal } from '../auth/current-principal.decorator';
+import { requireTenantRole } from '../auth/require-tenant-role.decorator';
+import { SessionGuard } from '../auth/session.guard';
+import { TenantRoleGuard } from '../auth/tenant-role.guard';
+import { UserRole } from '../prisma/prisma-types';
 import { RestaurantsService } from './restaurants.service';
 
 @Controller('tenants')
+@UseGuards(SessionGuard, TenantRoleGuard)
 export class TenantsController {
   constructor(private readonly restaurants: RestaurantsService) {}
 
   /** GET /api/tenants */
   @Get()
-  list() {
-    return this.restaurants.listTenants();
-  }
-
-  /** POST /api/tenants */
-  @Post()
-  create(@Body() dto: CreateTenantDto) {
-    return this.restaurants.createTenant(dto);
+  @requireTenantRole(UserRole.ADMIN, UserRole.STAFF)
+  async list(@CurrentPrincipal() principal: SessionPrincipal) {
+    const tenants = await this.restaurants.listTenants();
+    return tenants.filter((tenant) => tenant.id === principal.tenantId);
   }
 }

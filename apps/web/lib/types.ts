@@ -23,6 +23,24 @@ export interface Restaurant {
   _count?: { tables: number; reservations: number };
 }
 
+export interface ReservationOpeningHour {
+  id?: string;
+  dayOfWeek: number;
+  openTime: string;
+  closeTime: string;
+  enabled: boolean;
+}
+
+export interface ReservationPolicy {
+  timezone: string;
+  defaultDurationMinutes: number;
+  minimumLeadMinutes: number;
+  maxPartySize: number;
+  reminderHoursBefore: number;
+  openingHours: ReservationOpeningHour[];
+  canEdit: boolean;
+}
+
 export interface Table {
   id: string;
   name: string;

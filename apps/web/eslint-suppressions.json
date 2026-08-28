@@ -1,0 +1,37 @@
+{
+  "app/page.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "app/tenants/[tenantId]/page.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "app/tenants/[tenantId]/restaurants/[restaurantId]/analitica/page.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "app/tenants/[tenantId]/restaurants/[restaurantId]/comensales/page.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "app/tenants/[tenantId]/restaurants/[restaurantId]/conversaciones/page.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "app/tenants/[tenantId]/restaurants/[restaurantId]/integraciones/page.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 2
+    }
+  },
+  "app/tenants/[tenantId]/restaurants/[restaurantId]/page.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  }
+}

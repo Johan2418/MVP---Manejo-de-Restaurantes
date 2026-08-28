@@ -7,7 +7,8 @@ import { ChannelsService } from '../channels/channels.service';
 import { TwilioService } from '../channels/twilio.service';
 import { DomainEventsService } from '../domain-events/domain-events.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { ReservationsService } from '../reservations/reservations.service';
+import { ReservationApplicationService } from '../reservations/reservation-application.service';
+import { type ReminderJobData } from './reminders.service';
 
 /**
  * Worker de la cola `reminders` (Fase 3).
@@ -25,13 +26,13 @@ export class RemindersProcessor extends WorkerHost {
     private readonly prisma: PrismaService,
     private readonly channels: ChannelsService,
     private readonly twilio: TwilioService,
-    private readonly reservations: ReservationsService,
+    private readonly reservations: ReservationApplicationService,
     private readonly domainEvents: DomainEventsService,
   ) {
     super();
   }
 
-  async process(job: Job<{ reservationId: string }>): Promise<void> {
+  async process(job: Job<ReminderJobData>): Promise<void> {
     switch (job.name) {
       case 'send-reminder':
         return this.sendReminder(job);
@@ -42,12 +43,14 @@ export class RemindersProcessor extends WorkerHost {
     }
   }
 
-  private async sendReminder(job: Job<{ reservationId: string }>) {
+  private async sendReminder(job: Job<ReminderJobData>) {
     const reservation = await this.prisma.reservation.findUnique({
       where: { id: job.data.reservationId },
       include: { guest: true, restaurant: true },
     });
     if (!reservation || !reservation.guestId || !reservation.guest) return;
+    const guestId = reservation.guestId;
+    const guest = reservation.guest;
     if (
       reservation.status !== ReservationStatus.REQUESTED &&
       reservation.status !== ReservationStatus.CONFIRMED
@@ -69,33 +72,74 @@ export class RemindersProcessor extends WorkerHost {
     );
     const text = this.buildReminderText(
       reservation,
-      reservation.guest.name,
+      guest.name,
       reservation.restaurant.name,
       reservation.restaurant.timezone,
     );
 
-    if (channel === Channel.PHONE) {
-      // Recordatorio por llamada (IVR): 1 para confirmar, 2 para cancelar.
-      await this.channels.sendVoiceReminder(
-        reservation.restaurant,
-        reservation.guest,
-        text,
+    const expectedStartsAt = new Date(job.data.occurrenceStartsAt);
+    if (!Number.isFinite(expectedStartsAt.getTime())) {
+      this.logger.warn(
+        `Recordatorio ${reservation.id} omitido: fence inválido`,
       );
-    } else {
-      await this.channels.sendToGuest(
-        reservation.restaurantId,
-        reservation.guestId,
-        channel,
-        text,
-      );
+      return;
     }
-
-    await this.prisma.reservation.update({
-      where: { id: reservation.id },
-      data: { reminderSentAt: new Date() },
+    const expectedDurationMinutes = job.data.occurrenceDurationMinutes;
+    if (!this.isValidDuration(expectedDurationMinutes)) {
+      this.logger.warn(
+        `Recordatorio ${reservation.id} omitido: fence de duración inválido`,
+      );
+      return;
+    }
+    const isCurrent = await this.reservations.isCurrentReminderOccurrence({
+      tenantId: reservation.tenantId,
+      restaurantId: reservation.restaurantId,
+      reservationId: reservation.id,
+      expectedStartsAt,
+      expectedDurationMinutes,
+      requireUnsentReminder: true,
     });
+    if (!isCurrent) return;
 
-    this.domainEvents.emit(
+    const sentAt = new Date();
+    const marked = await this.reservations.deliverReminderForOccurrence(
+      {
+        tenantId: reservation.tenantId,
+        restaurantId: reservation.restaurantId,
+        reservationId: reservation.id,
+        sentAt,
+        expectedStartsAt,
+        expectedDurationMinutes,
+      },
+      {
+        auditMetadata: {
+          restaurantId: reservation.restaurantId,
+          channel,
+          scheduledFor: reservation.startsAt.toISOString(),
+          sentAt: sentAt.toISOString(),
+        },
+      },
+      async () => {
+        if (channel === Channel.PHONE) {
+          // Recordatorio por llamada (IVR): 1 para confirmar, 2 para cancelar.
+          await this.channels.sendVoiceReminder(
+            reservation.restaurant,
+            guest,
+            text,
+          );
+          return;
+        }
+        await this.channels.sendToGuest(
+          reservation.restaurantId,
+          guestId,
+          channel,
+          text,
+        );
+      },
+    );
+    if (!marked) return;
+
+    this.domainEvents.emitCommitted(
       DOMAIN_EVENTS.RESERVATION_REMINDER_SENT,
       reservation.tenantId as TenantId,
       {
@@ -106,28 +150,72 @@ export class RemindersProcessor extends WorkerHost {
     );
   }
 
-  private async autoNoShow(job: Job<{ reservationId: string }>) {
+  private async autoNoShow(job: Job<ReminderJobData>) {
     const reservation = await this.prisma.reservation.findUnique({
       where: { id: job.data.reservationId },
     });
     if (!reservation) return;
 
+    const expectedStartsAt = new Date(job.data.occurrenceStartsAt);
+    if (!Number.isFinite(expectedStartsAt.getTime())) {
+      this.logger.warn(`No-show ${reservation.id} omitido: fence inválido`);
+      return;
+    }
+    const expectedDurationMinutes = job.data.occurrenceDurationMinutes;
+    if (!this.isValidDuration(expectedDurationMinutes)) {
+      this.logger.warn(
+        `No-show ${reservation.id} omitido: fence de duración inválido`,
+      );
+      return;
+    }
+    const isCurrent = await this.reservations.isCurrentReminderOccurrence({
+      tenantId: reservation.tenantId,
+      restaurantId: reservation.restaurantId,
+      reservationId: reservation.id,
+      expectedStartsAt,
+      expectedDurationMinutes,
+    });
+    if (!isCurrent) return;
+
     if (reservation.status === ReservationStatus.CONFIRMED) {
-      await this.reservations.transition(
-        reservation.tenantId,
-        reservation.restaurantId,
-        reservation.id,
-        { status: ReservationStatus.NO_SHOW },
+      const markedNoShow = await this.reservations.markNoShow({
+        tenantId: reservation.tenantId,
+        restaurantId: reservation.restaurantId,
+        reservationId: reservation.id,
+        expectedStartsAt,
+        expectedDurationMinutes,
+      });
+      if (!markedNoShow) return;
+      this.domainEvents.emitCommitted(
+        DOMAIN_EVENTS.RESERVATION_NO_SHOW,
+        reservation.tenantId as TenantId,
+        {
+          reservationId: reservation.id,
+          restaurantId: reservation.restaurantId,
+        },
       );
       this.logger.log(`Reserva ${reservation.id} marcada como no-show`);
     } else if (reservation.status === ReservationStatus.REQUESTED) {
-      await this.reservations.transition(
-        reservation.tenantId,
-        reservation.restaurantId,
-        reservation.id,
-        { status: ReservationStatus.CANCELLED },
+      const cancelled = await this.reservations.cancel({
+        tenantId: reservation.tenantId,
+        restaurantId: reservation.restaurantId,
+        reservationId: reservation.id,
+        reason: 'Automatically cancelled after the no-show grace period',
+        expectedStartsAt,
+        expectedDurationMinutes,
+      });
+      if (!cancelled) return;
+      this.domainEvents.emitCommitted(
+        DOMAIN_EVENTS.RESERVATION_CANCELLED,
+        reservation.tenantId as TenantId,
+        {
+          reservationId: reservation.id,
+          restaurantId: reservation.restaurantId,
+        },
       );
-      this.logger.log(`Reserva ${reservation.id} auto-cancelada (sin confirmar)`);
+      this.logger.log(
+        `Reserva ${reservation.id} auto-cancelada (sin confirmar)`,
+      );
     }
     // Otros estados: ya resuelta, no hacer nada.
   }
@@ -185,5 +273,9 @@ export class RemindersProcessor extends WorkerHost {
       `(${reservation.partySize} persona${reservation.partySize === 1 ? '' : 's'}). ` +
       `Estado: ${state}. Responda 1 para confirmar o 2 para cancelar.`
     );
+  }
+
+  private isValidDuration(durationMinutes: number): boolean {
+    return Number.isInteger(durationMinutes) && durationMinutes > 0;
   }
 }

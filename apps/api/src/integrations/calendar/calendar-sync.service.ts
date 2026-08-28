@@ -1,6 +1,15 @@
-import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
-import { Integration, IntegrationStatus, ReservationStatus } from '@prisma/client';
-import { ACTIVE_RESERVATION_STATUSES } from '@reservas/shared';
+import {
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import {
+  Integration,
+  IntegrationStatus,
+  Prisma,
+  ReservationStatus,
+} from '@prisma/client';
 import { addMinutes, toLocalDateTime } from '../../common/dates';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ReservationsService } from '../../reservations/reservations.service';
@@ -10,14 +19,25 @@ import {
   CalendarSyncContext,
 } from './calendar.adapter';
 import { CalendarAdapterFactory } from './calendar-adapter.factory';
+import {
+  CredentialVaultError,
+  ProviderCredentialVaultService,
+} from '../provider-credential-vault.service';
 
 /** Ventana de sincronización: desde ahora hasta N días. */
 const SYNC_HORIZON_DAYS = 45;
 
-/** Tolerancia para considerar que un evento cambió de hora (minutos). */
-const START_TOLERANCE_MS = 2 * 60_000;
+const GOOGLE_PROVIDER = 'GOOGLE_CALENDAR';
+const RESERVATION_AGGREGATE = 'RESERVATION';
+const SYNC_LEASE_MS = 5 * 60_000;
+const PROVIDER_CALL_TIMEOUT_MS = 60_000;
 
-const ACTIVE = [...ACTIVE_RESERVATION_STATUSES];
+interface OutboundMappingClaim {
+  id: string;
+  token: string;
+  externalId: string | null;
+  created: boolean;
+}
 
 export interface SyncResult {
   pushed: number;
@@ -26,14 +46,10 @@ export interface SyncResult {
 }
 
 /**
- * Sincronización 2-way con el calendario del proveedor (Fase 4):
- * - Push: cada reserva CONFIRMADA en la ventana se refleja como evento
- *   (upsert por `reservationId` en extendedProperties).
- * - Pull: eventos con `reservationId` del proveedor actualizan la reserva
- *   (reprogramación si cambió la hora, cancelación si el evento se canceló) y
- *   elimina eventos huérfanos de reservas ya cerradas.
- *
- * Es idempotente y seguro de ejecutar tanto por eventos como por cron.
+ * Google Calendar is an outbound-only operational mirror during the pilot.
+ * The reservation system stays authoritative: provider events are never read
+ * to change reservations. External ids are persisted locally so upserts,
+ * reschedules and cancellations remain idempotent.
  */
 @Injectable()
 export class CalendarSyncService {
@@ -43,17 +59,18 @@ export class CalendarSyncService {
     private readonly prisma: PrismaService,
     private readonly adapters: CalendarAdapterFactory,
     private readonly reservations: ReservationsService,
+    private readonly credentialVault: ProviderCredentialVaultService,
   ) {}
 
   /**
    * Sincroniza el restaurante con su calendario conectado (si existe).
-   * Busca la integración de CUALQUIER proveedor de calendario (Google/CalDAV).
+   * Busca exclusivamente la integración Google Calendar habilitada para piloto.
    */
   async syncRestaurant(restaurantId: string): Promise<SyncResult> {
     const integration = await this.prisma.integration.findFirst({
       where: {
         restaurantId,
-        provider: { in: ['GOOGLE_CALENDAR', 'CALDAV'] },
+        provider: GOOGLE_PROVIDER,
       },
     });
     if (!integration || integration.status !== IntegrationStatus.CONNECTED) {
@@ -72,12 +89,23 @@ export class CalendarSyncService {
       });
       return result;
     } catch (err) {
-      const message = (err as Error).message;
+      const unreadableCredentials = err instanceof CredentialVaultError;
+      const message = unreadableCredentials
+        ? 'Provider credentials cannot be decrypted. Reconnect the provider.'
+        : (err as Error).message;
       this.logger.error(`Sync de ${restaurantId} falló: ${message}`);
       await this.prisma.integration
         .update({
           where: { id: integration.id },
-          data: { status: IntegrationStatus.ERROR, lastError: message },
+          data: unreadableCredentials
+            ? {
+                status: IntegrationStatus.DISCONNECTED,
+                credentials: Prisma.JsonNull,
+                encryptedCredentials: null,
+                credentialsKeyVersion: null,
+                lastError: message,
+              }
+            : { status: IntegrationStatus.ERROR, lastError: message },
         })
         .catch(() => undefined);
       throw err;
@@ -90,26 +118,48 @@ export class CalendarSyncService {
     });
     if (!restaurant) return { pushed: 0, pulled: 0, deleted: 0 };
 
-    const creds = integration.credentials as unknown as
-      | CalendarCredentials
-      | null;
-    const adapter = this.adapters.get(integration.provider);
+    const creds = this.credentialVault.open(
+      {
+        tenantId: integration.tenantId,
+        restaurantId: integration.restaurantId,
+        provider: integration.provider,
+      },
+      {
+        encryptedCredentials:
+          integration.encryptedCredentials ?? new Uint8Array(),
+        credentialsKeyVersion: integration.credentialsKeyVersion ?? -1,
+      },
+    ) as CalendarCredentials;
     if (!hasValidCredentials(integration.provider, creds)) {
       throw new ServiceUnavailableException(
         'La integración no tiene credenciales válidas. Reconecta el calendario.',
       );
     }
 
-    // Renueva el token si está por expirar (no-op en CalDAV) y persiste el refresco.
+    const adapter = this.adapters.get(integration.provider);
+
+    // Renueva el token Google si está por expirar y persiste el refresco.
     const fresh = await adapter.refreshIfExpired(creds!);
     const ctx: CalendarSyncContext = {
       credentials: fresh,
       config: (integration.config as Record<string, unknown>) ?? {},
     };
-    if (fresh.accessToken && fresh.accessToken !== creds!.accessToken) {
+    if (JSON.stringify(fresh) !== JSON.stringify(creds)) {
+      const sealedCredentials = this.credentialVault.seal(
+        {
+          tenantId: integration.tenantId,
+          restaurantId: integration.restaurantId,
+          provider: integration.provider,
+        },
+        fresh as unknown as Record<string, unknown>,
+      );
       await this.prisma.integration.update({
         where: { id: integration.id },
-        data: { credentials: fresh as unknown as object },
+        data: {
+          credentials: Prisma.JsonNull,
+          encryptedCredentials: sealedCredentials.encryptedCredentials,
+          credentialsKeyVersion: sealedCredentials.credentialsKeyVersion,
+        },
       });
     }
 
@@ -127,67 +177,52 @@ export class CalendarSyncService {
     });
 
     let pushed = 0;
-    let pulled = 0;
     let deleted = 0;
 
-    // --- Push: reservas confirmadas → eventos ---
+    // Outbound mirror: confirmed reservations are upserted and their provider
+    // event ids are persisted locally. A cancellation removes only its own
+    // mapped event; no provider event is interpreted as a reservation command.
     for (const r of reservations) {
-      if (r.status !== ReservationStatus.CONFIRMED || !r.guestId) continue;
-      await adapter.upsertEvent(ctx, this.buildEvent(r, restaurant.timezone));
-      pushed++;
-    }
-
-    // --- Pull: eventos del proveedor → reservas ---
-    const events = await adapter.listEvents(
-      ctx,
-      now.toISOString(),
-      horizon.toISOString(),
-    );
-    const byReservation = new Map(
-      events
-        .filter((e) => e.reservationId)
-        .map((e) => [e.reservationId as string, e]),
-    );
-
-    for (const [reservationId, event] of byReservation) {
-      const res = reservations.find((r) => r.id === reservationId);
-      if (!res || !ACTIVE.includes(res.status)) {
-        // Reserva cerrada o inexistente: limpiar el evento del calendario.
-        if (event.id) {
-          await adapter.deleteEvent(ctx, event.id);
-          deleted++;
+      if (r.status === ReservationStatus.CONFIRMED && r.guestId) {
+        const claim = await this.claimOutboundMapping(integration, r.id);
+        if (!claim) continue;
+        try {
+          const event = this.buildEvent(
+            r,
+            restaurant.timezone,
+            claim.externalId ?? undefined,
+          );
+          const synced = await this.upsertEventWithinLease(adapter, ctx, event);
+          if (!synced.id) {
+            throw new ServiceUnavailableException(
+              'Google Calendar did not return an event id for the reservation.',
+            );
+          }
+          await this.completeOutboundClaim(claim, synced.id);
+          pushed++;
+        } catch (error) {
+          await this.releaseOutboundClaim(claim);
+          throw error;
         }
         continue;
       }
 
-      if (event.status === 'cancelled') {
-        await this.reservations.transition(
-          res.tenantId,
-          res.restaurantId,
-          res.id,
-          { status: ReservationStatus.CANCELLED },
-        );
-        pulled++;
-        continue;
-      }
-
-      const newStart = parseEventDateTime(event);
+      const externalRecord = await this.prisma.externalSyncRecord.findUnique({
+        where: { provider_aggregateType_aggregateId: this.mappingKey(r.id) },
+      });
       if (
-        newStart &&
-        Math.abs(newStart.getTime() - res.startsAt.getTime()) >
-          START_TOLERANCE_MS
+        r.status === ReservationStatus.CANCELLED &&
+        externalRecord?.externalId
       ) {
-        await this.reservations.update(
-          res.tenantId,
-          res.restaurantId,
-          res.id,
-          { startsAt: newStart.toISOString() },
-        );
-        pulled++;
+        await adapter.deleteEvent(ctx, externalRecord.externalId);
+        await this.prisma.externalSyncRecord.delete({
+          where: { id: externalRecord.id },
+        });
+        deleted++;
       }
     }
 
-    return { pushed, pulled, deleted };
+    return { pushed, pulled: 0, deleted };
   }
 
   private buildEvent(
@@ -200,12 +235,14 @@ export class CalendarSyncService {
       customerNotes: string | null;
     },
     timeZone: string,
+    externalEventId?: string,
   ): CalendarEvent {
     const notes = [
       r.guest?.phone ? `Tel: ${r.guest.phone}` : null,
       r.customerNotes ? `Notas: ${r.customerNotes}` : null,
     ].filter(Boolean);
     return {
+      id: externalEventId,
       summary: `Reserva: ${r.guest?.name ?? 'Comensal'} (${r.partySize})`,
       description: notes.length > 0 ? notes.join('\n') : undefined,
       start: {
@@ -223,17 +260,129 @@ export class CalendarSyncService {
       reservationId: r.id,
     };
   }
+
+  private mappingKey(reservationId: string) {
+    return {
+      provider: GOOGLE_PROVIDER,
+      aggregateType: RESERVATION_AGGREGATE,
+      aggregateId: reservationId,
+    };
+  }
+
+  private async upsertEventWithinLease(
+    adapter: ReturnType<CalendarAdapterFactory['get']>,
+    ctx: CalendarSyncContext,
+    event: CalendarEvent,
+  ): Promise<CalendarEvent> {
+    const controller = new AbortController();
+    const timeout = setTimeout(
+      () => controller.abort(),
+      PROVIDER_CALL_TIMEOUT_MS,
+    );
+    try {
+      return await adapter.upsertEvent(ctx, event, controller.signal);
+    } catch (error) {
+      if (controller.signal.aborted) {
+        throw new ServiceUnavailableException(
+          'Google Calendar request timed out before the sync lease expired.',
+        );
+      }
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  private async claimOutboundMapping(
+    integration: Integration,
+    reservationId: string,
+  ): Promise<OutboundMappingClaim | null> {
+    const token = randomUUID();
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + SYNC_LEASE_MS);
+    const key = this.mappingKey(reservationId);
+
+    try {
+      const created = await this.prisma.externalSyncRecord.create({
+        data: {
+          tenantId: integration.tenantId,
+          ...key,
+          externalId: '',
+          version: 0,
+          syncLeaseToken: token,
+          syncLeaseExpiresAt: expiresAt,
+        },
+      });
+      return { id: created.id, token, externalId: null, created: true };
+    } catch (error) {
+      if (!isUniqueConstraintViolation(error)) throw error;
+    }
+
+    const existing = await this.prisma.externalSyncRecord.findUnique({
+      where: { provider_aggregateType_aggregateId: key },
+    });
+    if (!existing || existing.tenantId !== integration.tenantId) return null;
+
+    const claimed = await this.prisma.externalSyncRecord.updateMany({
+      where: {
+        id: existing.id,
+        OR: [{ syncLeaseToken: null }, { syncLeaseExpiresAt: { lt: now } }],
+      },
+      data: { syncLeaseToken: token, syncLeaseExpiresAt: expiresAt },
+    });
+    if (claimed.count === 0) return null;
+
+    return {
+      id: existing.id,
+      token,
+      externalId: existing.externalId || null,
+      created: false,
+    };
+  }
+
+  private async completeOutboundClaim(
+    claim: OutboundMappingClaim,
+    externalId: string,
+  ): Promise<void> {
+    const completed = await this.prisma.externalSyncRecord.updateMany({
+      where: { id: claim.id, syncLeaseToken: claim.token },
+      data: {
+        externalId,
+        version: { increment: 1 },
+        syncLeaseToken: null,
+        syncLeaseExpiresAt: null,
+      },
+    });
+    if (completed.count === 0) {
+      throw new ServiceUnavailableException(
+        'Outbound sync lease expired before the provider event was recorded.',
+      );
+    }
+  }
+
+  private async releaseOutboundClaim(
+    claim: OutboundMappingClaim,
+  ): Promise<void> {
+    if (claim.created) {
+      await this.prisma.externalSyncRecord.deleteMany({
+        where: { id: claim.id, syncLeaseToken: claim.token },
+      });
+      return;
+    }
+    await this.prisma.externalSyncRecord.updateMany({
+      where: { id: claim.id, syncLeaseToken: claim.token },
+      data: { syncLeaseToken: null, syncLeaseExpiresAt: null },
+    });
+  }
 }
 
-/**
- * Parsea la fecha del evento del proveedor a Date. Google devuelve
- * dateTime con offset (RFC3339); si llegara sin offset se asume UTC.
- */
-function parseEventDateTime(event: CalendarEvent): Date | null {
-  const raw = event.start.dateTime;
-  if (!raw || !raw.includes('T')) return null;
-  const date = new Date(raw);
-  return Number.isNaN(date.getTime()) ? null : date;
+function isUniqueConstraintViolation(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === 'P2002'
+  );
 }
 
 /** Valida las credenciales mínimas según el proveedor. */
@@ -243,6 +392,5 @@ function hasValidCredentials(
 ): creds is CalendarCredentials {
   if (!creds) return false;
   if (provider === 'GOOGLE_CALENDAR') return Boolean(creds.accessToken);
-  if (provider === 'CALDAV') return Boolean(creds.calendarUrl);
   return false;
 }
