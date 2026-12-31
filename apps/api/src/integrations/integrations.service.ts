@@ -170,10 +170,9 @@ export class IntegrationsService {
     // Sincronización inicial inmediata (no bloquea la respuesta del callback).
     await this.enqueueRestaurantSync(connectState.restaurantId, 0);
 
-    const webOrigin = this.config.get<string>(
-      'WEB_ORIGIN',
-      'http://localhost:3000',
-    );
+    const webOrigin = this.config
+      .get<string>('PUBLIC_APP_URL', 'http://localhost:3000')
+      .replace(/\/+$/, '');
     return {
       redirectUrl:
         `${webOrigin}/tenants/${connectState.tenantId}` +

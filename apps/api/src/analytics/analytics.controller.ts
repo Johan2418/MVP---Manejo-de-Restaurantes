@@ -1,4 +1,11 @@
-import { Controller, Get, Param, Query, UseGuards } from '@nestjs/common';
+import {
+  BadRequestException,
+  Controller,
+  Get,
+  Param,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
 import type { SessionPrincipal } from '../auth/auth.types';
 import { CurrentPrincipal } from '../auth/current-principal.decorator';
 import { requireTenantRole } from '../auth/require-tenant-role.decorator';
@@ -20,10 +27,14 @@ export class AnalyticsController {
     @Param('restaurantId') restaurantId: string,
     @Query('days') days?: string,
   ) {
+    const horizonDays = days ? Number(days) : 14;
+    if (!Number.isInteger(horizonDays)) {
+      throw new BadRequestException('days must be an integer');
+    }
     return this.analytics.overview(
       principal.tenantId,
       restaurantId,
-      days ? Number(days) : 14,
+      horizonDays,
     );
   }
 }
