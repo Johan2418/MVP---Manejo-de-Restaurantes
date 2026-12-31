@@ -174,6 +174,19 @@ describe('authentication sessions (e2e)', () => {
         .set('Cookie', cookie)
         .set('Origin', origin)
         .expect(403);
+      const forcedLogin = await request(app.getHttpServer())
+        .post('/api/auth/login')
+        .set('Origin', origin)
+        .type('form')
+        .send({ email: loginEmail, password })
+        .expect(403);
+      expect(forcedLogin.headers['set-cookie']).toBeUndefined();
+      const forcedEmail = `forced-${Date.now()}@example.com`;
+      await request(app.getHttpServer())
+        .post('/api/auth/register')
+        .set('Origin', origin)
+        .send({ email: forcedEmail, password, tenantName: 'Forced' })
+        .expect(403);
     }
 
     await request(app.getHttpServer())

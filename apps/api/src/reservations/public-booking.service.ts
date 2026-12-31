@@ -121,9 +121,12 @@ export class PublicBookingService {
       return { status: execution.status, body: execution.body };
     } catch (error) {
       if (error instanceof IdempotencyKeyReusedError) {
-        throw new ConflictException(
-          'Idempotency-Key already belongs to another request',
-        );
+        // El codigo permite a la pagina publica distinguirlo de otros 409.
+        throw new ConflictException({
+          statusCode: 409,
+          error: 'IDEMPOTENCY_KEY_REUSED',
+          message: 'Idempotency-Key already belongs to another request',
+        });
       }
       throw error;
     }

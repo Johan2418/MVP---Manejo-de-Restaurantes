@@ -57,6 +57,7 @@ function SessionHeader({ identity }: { identity: AuthIdentity }) {
   const doLogout = useLogout();
   const [error, setError] = useState<string | null>(null);
   const [switching, setSwitching] = useState(false);
+  const [leaving, setLeaving] = useState(false);
 
   const active = identity.memberships.find(
     (membership) => membership.tenantId === identity.principal.tenantId,
@@ -75,6 +76,19 @@ function SessionHeader({ identity }: { identity: AuthIdentity }) {
     } catch (err) {
       setError((err as Error).message);
       setSwitching(false);
+    }
+  }
+
+  async function onLogout() {
+    setError(null);
+    setLeaving(true);
+    try {
+      await doLogout();
+    } catch {
+      setError(
+        "No se pudo cerrar la sesión y sigue abierta. Vuelve a intentarlo.",
+      );
+      setLeaving(false);
     }
   }
 
@@ -109,12 +123,17 @@ function SessionHeader({ identity }: { identity: AuthIdentity }) {
           {identity.principal.role}
         </span>
 
-        {error && <span className="text-red-700">{error}</span>}
+        {error && (
+          <span role="alert" className="text-red-700">
+            {error}
+          </span>
+        )}
 
         <button
           type="button"
-          onClick={() => void doLogout()}
-          className="ml-auto rounded-md border border-gray-300 px-3 py-1 transition hover:border-gray-500"
+          disabled={leaving}
+          onClick={() => void onLogout()}
+          className="ml-auto rounded-md border border-gray-300 px-3 py-1 transition hover:border-gray-500 disabled:opacity-50"
         >
           Cerrar sesión
         </button>

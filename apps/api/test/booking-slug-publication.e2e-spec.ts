@@ -3,6 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
+import { AuditService } from '../src/audit/audit.service';
 import { configureTrustedProxy } from '../src/main';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { registerAndLogin } from './support/auth-test-client';
@@ -169,6 +170,89 @@ describe('booking slug publication (e2e)', () => {
       .expect(200);
     expect((profile.body as { name: string }).name).toBe(
       `Casa Publicada ${testId}`,
+    );
+  });
+
+  it('audits a slug published on creation and rejects duplicates with 409', async () => {
+    const createdSlug = `casa-nueva-${testId}`;
+    const create = (name: string, bookingSlug: string) =>
+      request(app.getHttpServer())
+        .post(`/api/tenants/${tenantId}/restaurants`)
+        .set('Cookie', adminCookie)
+        .send({ name, bookingSlug });
+
+    const created = await create('Casa Nueva', createdSlug).expect(201);
+    const sameSlug = await create('Otra Casa', createdSlug).expect(409);
+    expect((sameSlug.body as { message: string }).message).toContain('slug');
+    const sameName = await create('Casa Nueva', `otra-${testId}`).expect(409);
+    expect((sameName.body as { message: string }).message).toContain('name');
+
+    await expect(
+      prisma.auditEvent.count({
+        where: {
+          tenantId,
+          targetId: (created.body as { id: string }).id,
+          action: 'RESTAURANT_BOOKING_PAGE_PUBLISHED',
+        },
+      }),
+    ).resolves.toBe(1);
+  });
+
+  it('does not publish when the audit record cannot be written', async () => {
+    const unauditedSlug = `sin-auditoria-${testId}`;
+    const record = jest
+      .spyOn(app.get(AuditService), 'record')
+      .mockRejectedValue(new Error('audit unavailable'));
+    try {
+      await request(app.getHttpServer())
+        .post(`/api/tenants/${tenantId}/restaurants`)
+        .set('Cookie', adminCookie)
+        .send({ name: 'Sin Auditoria', bookingSlug: unauditedSlug })
+        .expect(500);
+      await patchRestaurant(adminCookie, tenantId, restaurantId, {
+        bookingSlug: unauditedSlug,
+      }).expect(500);
+
+      // Sin el cliente de la transaccion, la traza se escribiria por separado.
+      expect(record).toHaveBeenCalledTimes(2);
+      for (const [, client] of record.mock.calls) {
+        expect(client).toBeDefined();
+      }
+    } finally {
+      record.mockRestore();
+    }
+
+    await expect(
+      prisma.restaurant.count({ where: { bookingSlug: unauditedSlug } }),
+    ).resolves.toBe(0);
+  });
+
+  it('tells the booking page when a key was already used with other data', async () => {
+    const book = (name: string) =>
+      request(app.getHttpServer())
+        .post(`/api/public/restaurants/${slug}/reservations`)
+        .set('Idempotency-Key', `reused-key-${testId}`)
+        .send({
+          name,
+          phone: '+593999999999',
+          startsAtLocal: '2031-08-18T18:00',
+          partySize: 2,
+        });
+
+    await prisma.openingHour.create({
+      data: {
+        restaurantId,
+        dayOfWeek: 1,
+        openTime: '12:00',
+        closeTime: '22:00',
+      },
+    });
+    // Sin mesas no hay lugar, pero la clave queda ligada a estos datos.
+    const first = await book('Ana').expect(409);
+    expect((first.body as { error: string }).error).toBe('NO_AVAILABILITY');
+    const second = await book('Ana Paz').expect(409);
+    expect((second.body as { error: string }).error).toBe(
+      'IDEMPOTENCY_KEY_REUSED',
     );
   });
 

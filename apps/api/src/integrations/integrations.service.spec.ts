@@ -39,18 +39,22 @@ describe('IntegrationsService credential boundary', () => {
       } as never,
       {} as never,
       new ConfigService({
-        WEB_ORIGIN: 'https://app.example.com',
+        PUBLIC_APP_URL: 'https://app.example.com/',
         GOOGLE_CALENDAR_ENABLED: true,
       }),
       vault as never,
       state as never,
     );
 
-    await service.handleGoogleCallback('authorization-code', 'opaque-state', {
-      tenantId: 'tenant-a',
-      userId: 'admin-a',
-      role: 'ADMIN',
-    });
+    const { redirectUrl } = await service.handleGoogleCallback(
+      'authorization-code',
+      'opaque-state',
+      { tenantId: 'tenant-a', userId: 'admin-a', role: 'ADMIN' },
+    );
+
+    expect(redirectUrl).toBe(
+      'https://app.example.com/tenants/tenant-a/restaurants/restaurant-a/integraciones?connected=google',
+    );
 
     expect(vault.seal).toHaveBeenCalledWith(
       {

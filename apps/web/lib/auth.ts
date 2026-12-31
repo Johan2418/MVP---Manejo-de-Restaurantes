@@ -85,19 +85,19 @@ export function useSession(options: { required?: boolean } = {}): SessionState {
   return state;
 }
 
-/** Cierra la sesion y vuelve al login, pase lo que pase en el servidor. */
+/**
+ * Cierra la sesion y vuelve al login.
+ *
+ * La cookie es HttpOnly: si el POST falla, la sesion sigue viva y no hay forma
+ * de borrarla desde el cliente. El error se propaga para que la vista lo
+ * muestre, en vez de aparentar una salida que no ocurrio.
+ */
 export function useLogout(): () => Promise<void> {
   const router = useRouter();
 
   return useCallback(async () => {
-    try {
-      await logout();
-    } finally {
-      // La cookie es HttpOnly: si el POST falla no hay forma de borrarla desde
-      // el cliente, pero llevar al usuario al login es mejor que dejarlo en un
-      // panel que ya no puede usar.
-      router.replace("/login");
-      router.refresh();
-    }
+    await logout();
+    router.replace("/login");
+    router.refresh();
   }, [router]);
 }

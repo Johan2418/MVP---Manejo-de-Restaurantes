@@ -34,9 +34,11 @@ export class AuthController {
 
   @Post('register')
   async register(
+    @Req() request: Request,
     @Body() input: RegisterDto,
     @Res({ passthrough: true }) response: Response,
   ): Promise<AuthenticatedIdentity> {
+    assertTrustedOrigin(request, this.config);
     const identity = await this.auth.register(input);
     await this.issueSession(identity, response);
     return identity;
@@ -44,9 +46,12 @@ export class AuthController {
 
   @Post('login')
   async login(
+    @Req() request: Request,
     @Body() input: LoginDto,
     @Res({ passthrough: true }) response: Response,
   ): Promise<AuthenticatedIdentity> {
+    // Sin esto, otro sitio podria iniciar sesion a la victima en una cuenta ajena.
+    assertTrustedOrigin(request, this.config);
     const identity = await this.auth.login(input.email, input.password);
     await this.issueSession(identity, response);
     return identity;

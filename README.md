@@ -62,12 +62,12 @@ npm run dev:web   # Web en http://localhost:3000
 Todas las rutas de negocio están aisladas por tenant
 (`/api/tenants/:tenantId/...`) y exigen sesión: `SessionGuard` resuelve la
 cookie y `TenantRoleGuard` compara el tenant del principal con el `:tenantId`
-de la URL. Las rutas `/api/public/...` y `/api/auth/...` son las únicas
-abiertas.
+de la URL. No exigen sesión `/api/public/...`, el registro, el login y el logout,
+`/api/health...` ni el webhook de Twilio (verifica la firma).
 
 | Endpoint | Descripción |
 |---|---|
-| `GET/POST /api/tenants` | Listar / crear tenant |
+| `GET /api/tenants` | Organización activa (se crean con `POST /api/auth/register`) |
 | `GET/POST/PATCH/DELETE /api/tenants/:tenantId/restaurants[/:id]` | CRUD restaurantes |
 | `GET/POST/PATCH/DELETE .../restaurants/:restaurantId/tables[/:tableId]` | CRUD mesas |
 | `GET/POST/PATCH .../tenants/:tenantId/guests[/:guestId]` | Comensales (búsqueda `?q=`) |
@@ -270,8 +270,11 @@ levanta. `.env.example` es la lista completa y autoritativa.
   PostgreSQL local). Ajusta `apps/api/.env` si lo necesitas.
 - `PUBLIC_APP_URL` y `API_PUBLIC_URL`: URLs públicas del frontend y de la API.
   En producción ambas deben ser HTTPS. `API_PUBLIC_URL` es la que usa la
-  verificación de firma de los webhooks de Twilio y el callback OAuth de Google,
-  así que en desarrollo con Twilio real hace falta un túnel tipo ngrok.
+  verificación de firma de los webhooks de Twilio, así que en desarrollo con
+  Twilio real hace falta un túnel tipo ngrok. `PUBLIC_APP_URL` es adonde vuelve
+  el usuario tras conectar Google Calendar.
+- `GOOGLE_REDIRECT_URI`: callback OAuth registrado en Google, obligatorio con
+  `GOOGLE_CALENDAR_ENABLED=true`.
 - `CORS_ORIGINS`: orígenes del frontend separados por coma.
 - `SESSION_COOKIE_SAMESITE` (`lax` por defecto): la cookie de sesión siempre se
   emite con `HttpOnly` y `Secure`. `lax` alcanza mientras web y API compartan
