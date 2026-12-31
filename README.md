@@ -63,8 +63,7 @@ Todas las rutas de negocio están aisladas por tenant
 (`/api/tenants/:tenantId/...`) y exigen sesión: `SessionGuard` resuelve la
 cookie y `TenantRoleGuard` compara el tenant del principal con el `:tenantId`
 de la URL. No exigen sesión `/api/public/...`, el registro, el login y el logout,
-`/api/health...`, el webhook de Twilio (verifica la firma) ni el callback de
-Google (verifica el `state`).
+`/api/health...` ni el webhook de Twilio (verifica la firma).
 
 | Endpoint | Descripción |
 |---|---|

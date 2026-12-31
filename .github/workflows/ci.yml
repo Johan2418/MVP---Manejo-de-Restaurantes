@@ -108,7 +108,7 @@ jobs:
         run: |
           # Prisma elige el esquema con ?schema=; acá solo se comprueba public.
           if [[ "$DATABASE_URL" =~ [?\&]schema=([^\&]+) && "${BASH_REMATCH[1]}" != "public" ]]; then
-            echo "::error::Solo se admite el esquema public en PRODUCTION_DATABASE_URL."
+            echo "::error::PRODUCTION_DATABASE_URL usa otro esquema y solo se admite public. No seguir el procedimiento de la migración de exclusión: corregir el secreto."
             exit 1
           fi
           # psql no acepta los parámetros propios de Prisma (?schema=...).

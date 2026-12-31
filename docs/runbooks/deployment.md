@@ -32,7 +32,10 @@ Lo que hay que revisar antes del primer despliegue:
 
 - `PUBLIC_APP_URL` y `API_PUBLIC_URL` deben ser **HTTPS** en producción, y
   `API_PUBLIC_URL` debe ser la URL pública real: es contra ella que se verifica
-  la firma de los webhooks de Twilio y a ella vuelve el callback OAuth de Google.
+  la firma de los webhooks de Twilio.
+- Con `GOOGLE_CALENDAR_ENABLED=true`, `GOOGLE_REDIRECT_URI` debe ser el callback
+  registrado en Google. No se deduce de `API_PUBLIC_URL`: si cambia el dominio,
+  hay que actualizar ambas.
 - `CORS_ORIGINS` debe incluir el origen del frontend desplegado.
 - **`SESSION_COOKIE_SAMESITE=none` si web y API quedan en dominios distintos.**
   Con `lax` el navegador deja de enviar la cookie entre sites y el panel no
@@ -107,7 +110,7 @@ falló indica qué quedó publicado:
 
 | Falló | Estado | Qué hacer |
 |---|---|---|
-| Comprobar migración de exclusión | Nada cambió | Seguir [reservation-exclusion-deploy.md](reservation-exclusion-deploy.md) y relanzar el job |
+| Comprobar migración de exclusión | Nada cambió | Seguir [reservation-exclusion-deploy.md](reservation-exclusion-deploy.md) completo antes de reabrir las reservas. Si el error es por el esquema, corregir `PRODUCTION_DATABASE_URL`: solo se admite `public` |
 | Aplicar migraciones | Código anterior; el esquema puede haber avanzado en parte | Ver "Migración fallida" |
 | Desplegar API, worker o web | Esquema nuevo y servicios en versiones distintas | Corregir y relanzar el job: repetirlo es seguro. Si `main` avanzó, relanzar el del último commit: el viejo se omite |
 | Comprobar servicios | Todo publicado, pero algo no responde | Revisar los logs en Railway y `GET /api/health`. Si hay eventos en la DLQ, reprocesarlos |
