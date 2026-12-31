@@ -6,9 +6,8 @@ import {
 } from '@nestjs/common';
 import type { Request } from 'express';
 import { SessionPrincipal } from './auth.types';
+import { SESSION_COOKIE_NAME, readCookie } from './session-cookie';
 import { SessionService } from './session.service';
-
-const SESSION_COOKIE_NAME = 'session';
 
 export type AuthenticatedRequest = Request & {
   principal?: SessionPrincipal;
@@ -32,13 +31,4 @@ export class SessionGuard implements CanActivate {
     request.principal = principal;
     return true;
   }
-}
-
-function readCookie(header: string | undefined, name: string): string | null {
-  if (!header) return null;
-  for (const part of header.split(';')) {
-    const [cookieName, ...valueParts] = part.trim().split('=');
-    if (cookieName === name) return valueParts.join('=') || null;
-  }
-  return null;
 }

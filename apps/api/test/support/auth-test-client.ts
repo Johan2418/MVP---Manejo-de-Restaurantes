@@ -53,8 +53,10 @@ function readPrincipal(value: unknown): { userId: string; tenantId: string } {
   if (!value || typeof value !== 'object') {
     throw new Error('Expected an authentication principal response');
   }
-  const principal = value as Record<string, unknown>;
+  const identity = value as Record<string, unknown>;
+  const principal = identity.principal as Record<string, unknown> | undefined;
   if (
+    !principal ||
     typeof principal.userId !== 'string' ||
     typeof principal.tenantId !== 'string'
   ) {

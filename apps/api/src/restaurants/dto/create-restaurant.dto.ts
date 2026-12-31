@@ -1,5 +1,16 @@
 import { Channel } from '@prisma/client';
-import { IsIn, IsInt, IsNotEmpty, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
+import {
+  IsIn,
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+  MinLength,
+} from 'class-validator';
 
 export class CreateRestaurantDto {
   @IsString()
@@ -45,4 +56,21 @@ export class CreateRestaurantDto {
   @IsString()
   @MaxLength(20)
   twilioPhoneNumber?: string;
+
+  /**
+   * Identificador de la página pública de reservas (/r/:slug).
+   *
+   * Es el interruptor de publicación: mientras sea null, PublicBookingService
+   * no resuelve el restaurante y las rutas públicas devuelven 404. Enviar null
+   * despublica.
+   */
+  @IsOptional()
+  @IsString()
+  @MinLength(3)
+  @MaxLength(60)
+  @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, {
+    message:
+      'bookingSlug must contain lowercase letters, digits and single hyphens',
+  })
+  bookingSlug?: string | null;
 }
