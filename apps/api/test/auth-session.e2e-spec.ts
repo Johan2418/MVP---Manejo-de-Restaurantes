@@ -7,6 +7,17 @@ import { AppModule } from '../src/app.module';
 import { AuthService } from '../src/auth/auth.service';
 import { PrismaService } from '../src/prisma/prisma.service';
 
+interface TestMembership {
+  tenantId: string;
+  tenantName: string;
+  role: string;
+}
+
+interface TestIdentity {
+  principal: { userId: string; tenantId: string; role: string };
+  memberships: TestMembership[];
+}
+
 describe('authentication sessions (e2e)', () => {
   const testId = `${process.pid}-${Date.now()}`;
   const registeredEmail = `auth-e2e-register-${testId}@example.com`;
@@ -70,7 +81,7 @@ describe('authentication sessions (e2e)', () => {
       })
       .expect(201);
 
-    expect(response.body).toMatchObject({ role: 'ADMIN' });
+    expect(response.body).toMatchObject({ principal: { role: 'ADMIN' } });
     expectSessionCookie(response.headers['set-cookie']);
     trackSessionCookie(
       firstCookie(response.headers['set-cookie']),
@@ -84,12 +95,33 @@ describe('authentication sessions (e2e)', () => {
       .send({ email: loginEmail, password })
       .expect(201);
 
-    expect(response.body).toMatchObject({ role: 'ADMIN' });
+    expect(response.body).toMatchObject({ principal: { role: 'ADMIN' } });
     expectSessionCookie(response.headers['set-cookie']);
     trackSessionCookie(
       firstCookie(response.headers['set-cookie']),
       sessionKeys,
     );
+  });
+
+  it('rejects /api/auth/me without a session and returns the identity with one', async () => {
+    await request(app.getHttpServer()).get('/api/auth/me').expect(401);
+
+    const login = await request(app.getHttpServer())
+      .post('/api/auth/login')
+      .send({ email: loginEmail, password })
+      .expect(201);
+    const cookie = firstCookie(login.headers['set-cookie']);
+    trackSessionCookie(cookie, sessionKeys);
+
+    const me = await request(app.getHttpServer())
+      .get('/api/auth/me')
+      .set('Cookie', cookie)
+      .expect(200);
+
+    const loginIdentity = readIdentity(login.body);
+    const meIdentity = readIdentity(me.body);
+    expect(meIdentity.principal).toEqual(loginIdentity.principal);
+    expect(meIdentity.memberships).toEqual(loginIdentity.memberships);
   });
 
   it('logs out, clears the cookie, and removes the server-side session', async () => {
@@ -119,37 +151,117 @@ describe('authentication sessions (e2e)', () => {
     await expect(redis.get(`auth:session:${sessionId}`)).resolves.toBeNull();
   });
 
-  it('rejects ambiguous membership without selecting a tenant or creating a session', async () => {
+  it('rejects cross-site writes and keeps the session alive', async () => {
+    const login = await request(app.getHttpServer())
+      .post('/api/auth/login')
+      .send({ email: loginEmail, password })
+      .expect(201);
+    const cookie = login.headers['set-cookie'][0].split(';', 1)[0];
+    sessionKeys.add(`session:${cookie.split('=', 2)[1].split('.', 1)[0]}`);
+    const { tenantId } = (login.body as TestIdentity).principal;
+    const trusted = 'http://localhost:3000';
+
+    for (const origin of ['https://attacker.example', 'null']) {
+      await request(app.getHttpServer())
+        .post('/api/auth/tenant')
+        .set('Cookie', cookie)
+        .set('Origin', origin)
+        .type('form')
+        .send({ tenantId })
+        .expect(403);
+      await request(app.getHttpServer())
+        .post('/api/auth/logout')
+        .set('Cookie', cookie)
+        .set('Origin', origin)
+        .expect(403);
+    }
+
+    await request(app.getHttpServer())
+      .get('/api/auth/me')
+      .set('Cookie', cookie)
+      .expect(200);
+    await request(app.getHttpServer())
+      .post('/api/auth/logout')
+      .set('Cookie', cookie)
+      .set('Origin', trusted)
+      .expect(201);
+  });
+
+  it('logs in a multi-tenant user and lists every membership', async () => {
     const user = await prisma.user.findUniqueOrThrow({
       where: { email: loginEmail },
     });
-    await prisma.tenant.create({
+    const secondary = await prisma.tenant.create({
       data: {
-        name: `Ambiguous Tenant ${testId}`,
-        slug: `auth-ambiguous-${testId}`,
+        name: `Secondary Tenant ${testId}`,
+        slug: `auth-secondary-${testId}`,
         memberships: {
           create: { userId: user.id, role: 'STAFF' },
         },
       },
     });
-    const sessionKeysBefore = await sessionKeysForUser(redis, user.id);
-    const loginAuditsBefore = await prisma.auditEvent.count({
-      where: { actorUserId: user.id, action: 'AUTH_LOGIN' },
-    });
 
     const response = await request(app.getHttpServer())
       .post('/api/auth/login')
       .send({ email: loginEmail, password })
-      .expect(401);
+      .expect(201);
+    trackSessionCookie(
+      firstCookie(response.headers['set-cookie']),
+      sessionKeys,
+    );
 
-    expect(response.headers['set-cookie']).toBeUndefined();
-    const sessionKeysAfter = await sessionKeysForUser(redis, user.id);
-    expect(sessionKeysAfter).toEqual(sessionKeysBefore);
+    // El tenant activo sigue siendo el original; el segundo solo se ofrece.
+    const identity = readIdentity(response.body);
+    expect(identity.principal.tenantId).not.toBe(secondary.id);
+    expect(identity.principal.role).toBe('ADMIN');
+    expect(identity.memberships).toHaveLength(2);
+    expect(identity.memberships).toContainEqual({
+      tenantId: secondary.id,
+      tenantName: `Secondary Tenant ${testId}`,
+      role: 'STAFF',
+    });
+  });
+
+  it('rotates the session when switching tenant and refuses foreign tenants', async () => {
+    const secondary = await prisma.tenant.findUniqueOrThrow({
+      where: { slug: `auth-secondary-${testId}` },
+    });
+    const login = await request(app.getHttpServer())
+      .post('/api/auth/login')
+      .send({ email: loginEmail, password })
+      .expect(201);
+    const cookie = firstCookie(login.headers['set-cookie']);
+    trackSessionCookie(cookie, sessionKeys);
+    const previousSessionId = cookie.split('=', 2)[1].split('.', 1)[0];
+
+    const switched = await request(app.getHttpServer())
+      .post('/api/auth/tenant')
+      .set('Cookie', cookie)
+      .send({ tenantId: secondary.id })
+      .expect(201);
+
+    const nextCookie = firstCookie(switched.headers['set-cookie']);
+    trackSessionCookie(nextCookie, sessionKeys);
+    expect(readIdentity(switched.body).principal).toEqual({
+      userId: readIdentity(login.body).principal.userId,
+      tenantId: secondary.id,
+      role: 'STAFF',
+    });
+    // Cambiar de tenant emite una sesion nueva y revoca la anterior.
+    expect(nextCookie).not.toBe(cookie);
     await expect(
-      prisma.auditEvent.count({
-        where: { actorUserId: user.id, action: 'AUTH_LOGIN' },
-      }),
-    ).resolves.toBe(loginAuditsBefore);
+      redis.get(`auth:session:${previousSessionId}`),
+    ).resolves.toBeNull();
+
+    const foreign = await prisma.tenant.create({
+      data: { name: `Foreign ${testId}`, slug: `auth-foreign-${testId}` },
+    });
+    await request(app.getHttpServer())
+      .post('/api/auth/tenant')
+      .set('Cookie', nextCookie)
+      .send({ tenantId: foreign.id })
+      .expect(403);
+    await prisma.tenant.delete({ where: { id: foreign.id } });
   });
 });
 
@@ -173,24 +285,10 @@ function trackSessionCookie(cookie: string, sessionKeys: Set<string>): void {
   sessionKeys.add(`auth:session:${sessionId}`);
 }
 
-async function sessionKeysForUser(
-  redis: Redis,
-  userId: string,
-): Promise<string[]> {
-  const keys = await redis.keys('auth:session:*');
-  if (keys.length === 0) return [];
-  const sessions = await redis.mget(...keys);
-  return keys
-    .filter((key, index) => {
-      const serialized = sessions[index];
-      if (!serialized) return false;
-      try {
-        return (
-          (JSON.parse(serialized) as { userId?: unknown }).userId === userId
-        );
-      } catch {
-        return false;
-      }
-    })
-    .sort();
+function readIdentity(body: unknown): TestIdentity {
+  const identity = body as Partial<TestIdentity>;
+  if (!identity?.principal || !Array.isArray(identity.memberships)) {
+    throw new Error('Expected an authentication identity response');
+  }
+  return identity as TestIdentity;
 }

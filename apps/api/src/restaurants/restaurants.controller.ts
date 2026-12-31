@@ -93,6 +93,7 @@ export class RestaurantsController {
       principal.tenantId,
       restaurantId,
       dto,
+      principal.userId,
     );
   }
 

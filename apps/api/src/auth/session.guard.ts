@@ -2,13 +2,18 @@ import {
   CanActivate,
   ExecutionContext,
   Injectable,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import type { Request } from 'express';
 import { SessionPrincipal } from './auth.types';
+import {
+  SESSION_COOKIE_NAME,
+  assertTrustedOrigin,
+  readCookie,
+} from './session-cookie';
 import { SessionService } from './session.service';
-
-const SESSION_COOKIE_NAME = 'session';
 
 export type AuthenticatedRequest = Request & {
   principal?: SessionPrincipal;
@@ -16,10 +21,14 @@ export type AuthenticatedRequest = Request & {
 
 @Injectable()
 export class SessionGuard implements CanActivate {
-  constructor(private readonly sessions: SessionService) {}
+  constructor(
+    private readonly sessions: SessionService,
+    @Optional() private readonly config?: ConfigService,
+  ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
+    assertTrustedOrigin(request, this.config);
     const signedSessionId = readCookie(
       request.headers.cookie,
       SESSION_COOKIE_NAME,
@@ -32,13 +41,4 @@ export class SessionGuard implements CanActivate {
     request.principal = principal;
     return true;
   }
-}
-
-function readCookie(header: string | undefined, name: string): string | null {
-  if (!header) return null;
-  for (const part of header.split(';')) {
-    const [cookieName, ...valueParts] = part.trim().split('=');
-    if (cookieName === name) return valueParts.join('=') || null;
-  }
-  return null;
 }

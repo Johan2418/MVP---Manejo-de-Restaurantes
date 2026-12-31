@@ -6,6 +6,7 @@ import {
   Prisma,
   Restaurant,
 } from '@prisma/client';
+import { localDateTimeToUtc } from '../common/dates';
 import { PrismaService } from '../prisma/prisma.service';
 import { ReservationApplicationService } from '../reservations/reservation-application.service';
 
@@ -230,8 +231,12 @@ export class ChatbotService {
     }
 
     await this.clearState(conversation.id);
-    const when = new Date(
-      `${draft.date}T${draft.time}:00-05:00`,
+    // La hora se interpreta en la zona del restaurante, no en un offset fijo:
+    // con -05:00 hardcodeado, cualquier restaurante fuera de Ecuador confirmaba
+    // al cliente una hora distinta de la que acababa de reservar.
+    const when = localDateTimeToUtc(
+      startsAtLocal,
+      restaurant.timezone,
     ).toLocaleString('es-EC', {
       timeZone: restaurant.timezone,
       weekday: 'long',

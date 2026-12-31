@@ -1,44 +1,38 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { DomainEvent, DomainEventName, TenantId } from '@reservas/shared';
-import { PrismaService } from '../prisma/prisma.service';
 
 /**
- * Bus de eventos de dominio (en memoria con EventEmitter2 + outbox persistido).
+ * Bus de eventos de dominio en memoria (EventEmitter2).
  *
- * Principio del plan: todos los canales emiten eventos a este bus; los futuros
- * agentes de IA serán consumidores adicionales. Cada evento también se persiste
- * en `outbox_events` (Fase 3) de forma no bloqueante para garantizar
- * trazabilidad y permitir reprocesar sin perder eventos si el proceso se
- * reinicia.
+ * **Este bus no persiste nada.** La durabilidad vive en las transacciones que
+ * mutan estado: `ReservationApplicationService.recordMutation` escribe la fila
+ * de `outbox_events` con el sobre completo (`eventId`, `eventType`,
+ * `aggregateId`) dentro de la misma transacción que el cambio, que es lo único
+ * que garantiza que el evento y el estado no puedan divergir.
+ *
+ * Antes `emit()` además persistía una fila en segundo plano
+ * (`persist().catch()`) con la forma antigua, sin `eventId` ni `eventType`.
+ * Ningún consumidor las leía nunca — el reconciliador filtra por `eventType` —
+ * y como `OutboxEvent.status` nace en `QUEUED`, cada mensaje entrante dejaba
+ * una fila pendiente para siempre e inflaba el `pending` que reporta
+ * `GET /health`. Se eliminó: escribir fuera de la transacción no daba
+ * durabilidad real, solo ruido operativo.
  */
 @Injectable()
 export class DomainEventsService {
-  private readonly logger = new Logger(DomainEventsService.name);
+  constructor(private readonly emitter: EventEmitter2) {}
 
-  constructor(
-    private readonly emitter: EventEmitter2,
-    private readonly prisma: PrismaService,
-  ) {}
-
+  /** Notifica a los escuchas en proceso. No deja rastro durable. */
   emit<T>(name: DomainEventName, tenantId: TenantId, payload: T): void {
-    const event = this.event(name, tenantId, payload);
-    this.publish(event);
-
-    // Outbox: persistencia no bloqueante (fire-and-forget) del evento.
-    this.persist(event).catch((err) => {
-      this.logger.error(
-        `[outbox] no se pudo persistir ${event.name}: ${(err as Error).message}`,
-      );
-    });
+    this.publish(this.event(name, tenantId, payload));
   }
 
   /**
-   * Publishes an event whose durable outbox envelope was committed by the
-   * caller's transaction. This keeps in-process listeners compatible without
-   * persisting a duplicate outbox row.
+   * Igual que `emit`, para eventos cuyo sobre durable ya committeó la
+   * transacción del llamador. El nombre distinto documenta esa garantía en el
+   * punto de llamada.
    */
   emitCommitted<T>(
     name: DomainEventName,
@@ -64,15 +58,5 @@ export class DomainEventsService {
 
   private publish(event: DomainEvent): void {
     this.emitter.emit(event.name, event);
-  }
-
-  private async persist(event: DomainEvent): Promise<void> {
-    await this.prisma.outboxEvent.create({
-      data: {
-        name: event.name,
-        tenantId: event.tenantId,
-        payload: event.payload as Prisma.InputJsonValue,
-      },
-    });
   }
 }

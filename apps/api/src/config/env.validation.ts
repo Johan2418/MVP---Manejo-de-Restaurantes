@@ -1,3 +1,5 @@
+export type SessionCookieSameSite = 'lax' | 'none';
+
 export interface PilotEnv {
   NODE_ENV: string;
   DATABASE_URL: string;
@@ -8,6 +10,8 @@ export interface PilotEnv {
   API_PUBLIC_URL: string;
   PORT: number;
   CORS_ORIGINS: string;
+  SESSION_COOKIE_SAMESITE: SessionCookieSameSite;
+  SESSION_COOKIE_DOMAIN?: string;
   TWILIO_ENABLED: boolean;
   GOOGLE_CALENDAR_ENABLED: boolean;
   HUBSPOT_ENABLED: boolean;
@@ -36,6 +40,9 @@ export function validateEnv(input: EnvInput): PilotEnv {
     API_PUBLIC_URL: required(input, 'API_PUBLIC_URL'),
     PORT: port(input.PORT),
     CORS_ORIGINS: corsOrigins(input.CORS_ORIGINS, nodeEnv),
+    SESSION_COOKIE_SAMESITE: sessionCookieSameSite(
+      input.SESSION_COOKIE_SAMESITE,
+    ),
     TWILIO_ENABLED: enabled(input, 'TWILIO_ENABLED'),
     GOOGLE_CALENDAR_ENABLED: enabled(input, 'GOOGLE_CALENDAR_ENABLED'),
     HUBSPOT_ENABLED: enabled(input, 'HUBSPOT_ENABLED'),
@@ -54,6 +61,18 @@ export function validateEnv(input: EnvInput): PilotEnv {
     throw new Error('SESSION_SECRET must contain at least 32 characters');
   }
   credentialEncryptionKey(env.CREDENTIAL_ENCRYPTION_KEY);
+
+  // La cookie de sesion siempre se emite con Secure. SameSite=None solo lo
+  // aceptan los navegadores sobre HTTPS, asi que en produccion exigimos que
+  // ambas URLs publicas sean HTTPS antes de permitir el modo cross-site.
+  if (env.SESSION_COOKIE_SAMESITE === 'none' && nodeEnv === 'production') {
+    assertUrl(env.PUBLIC_APP_URL, 'PUBLIC_APP_URL', ['https:']);
+    assertUrl(env.API_PUBLIC_URL, 'API_PUBLIC_URL', ['https:']);
+  }
+  const cookieDomain = input.SESSION_COOKIE_DOMAIN?.trim();
+  if (cookieDomain) {
+    env.SESSION_COOKIE_DOMAIN = sessionCookieDomain(cookieDomain);
+  }
 
   if (env.TWILIO_ENABLED) {
     env.TWILIO_ACCOUNT_SID = required(input, 'TWILIO_ACCOUNT_SID');
@@ -134,6 +153,30 @@ function corsOrigins(value: string | undefined, nodeEnv: string): string {
       return url.origin;
     })
     .join(',');
+}
+
+function sessionCookieSameSite(
+  value: string | undefined,
+): SessionCookieSameSite {
+  const configured = value?.trim() || 'lax';
+  if (configured !== 'lax' && configured !== 'none') {
+    throw new Error('SESSION_COOKIE_SAMESITE must be either lax or none');
+  }
+  return configured;
+}
+
+function sessionCookieDomain(value: string): string {
+  // Un dominio de cookie es un host, no una URL: sin esquema, puerto ni ruta.
+  // Se valida etiqueta por etiqueta y se exige al menos un punto, para que un
+  // valor como 'localhost' o 'https://app.example.com' no pase por descuido.
+  const label = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/i;
+  const labels = value.split('.');
+  if (labels.length < 2 || !labels.every((part) => label.test(part))) {
+    throw new Error(
+      'SESSION_COOKIE_DOMAIN must be a bare hostname such as example.com',
+    );
+  }
+  return value.toLowerCase();
 }
 
 function assertUrl(value: string, name: string, protocols: string[]): void {

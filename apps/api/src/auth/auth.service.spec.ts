@@ -1,4 +1,8 @@
-import { ConflictException, UnauthorizedException } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { UserRole } from '../prisma/prisma-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
@@ -48,7 +52,14 @@ describe('AuthService', () => {
     await expect(
       service.login(email, 'incorrect-password'),
     ).rejects.toBeInstanceOf(UnauthorizedException);
-    expect(registered.role).toBe(UserRole.ADMIN);
+    expect(registered.principal.role).toBe(UserRole.ADMIN);
+    expect(registered.memberships).toEqual([
+      {
+        tenantId: registered.principal.tenantId,
+        tenantName,
+        role: UserRole.ADMIN,
+      },
+    ]);
   });
 
   it('rejects a duplicate email without creating another tenant', async () => {
@@ -96,12 +107,12 @@ describe('AuthService', () => {
         password,
         tenantName: atomicTenantName,
       });
-      expect(retried.role).toBe(UserRole.ADMIN);
+      expect(retried.principal.role).toBe(UserRole.ADMIN);
       await expect(
         prisma.auditEvent.count({
           where: {
-            tenantId: retried.tenantId,
-            actorUserId: retried.userId,
+            tenantId: retried.principal.tenantId,
+            actorUserId: retried.principal.userId,
             action: 'AUTH_REGISTER',
           },
         }),
@@ -111,28 +122,76 @@ describe('AuthService', () => {
     }
   });
 
-  it('rejects login instead of selecting a tenant for multiple memberships', async () => {
+  it('logs in a multi-tenant user with the oldest membership active', async () => {
     const user = await prisma.user.findUniqueOrThrow({ where: { email } });
-    await prisma.tenant.create({
+    const secondaryName = `${tenantName} Secondary`;
+    const secondary = await prisma.tenant.create({
       data: {
-        name: `${tenantName} Secondary`,
+        name: secondaryName,
         slug: `auth-secondary-${testId}`,
         memberships: {
           create: { userId: user.id, role: UserRole.STAFF },
         },
       },
     });
-    const loginAuditsBefore = await prisma.auditEvent.count({
-      where: { actorUserId: user.id, action: 'AUTH_LOGIN' },
+
+    const identity = await service.login(email, password);
+
+    // El tenant activo es el de la membresia mas antigua, no el mas reciente.
+    expect(identity.principal.role).toBe(UserRole.ADMIN);
+    expect(identity.principal.tenantId).not.toBe(secondary.id);
+    expect(identity.memberships).toHaveLength(2);
+    expect(identity.memberships[1]).toEqual({
+      tenantId: secondary.id,
+      tenantName: secondaryName,
+      role: UserRole.STAFF,
+    });
+  });
+
+  it('switches the active tenant only to a tenant the user belongs to', async () => {
+    const user = await prisma.user.findUniqueOrThrow({ where: { email } });
+    const secondary = await prisma.tenant.findUniqueOrThrow({
+      where: { slug: `auth-secondary-${testId}` },
+    });
+    const { principal } = await service.login(email, password);
+
+    const switched = await service.switchTenant(principal, secondary.id);
+    expect(switched.principal).toEqual({
+      userId: user.id,
+      tenantId: secondary.id,
+      role: UserRole.STAFF,
     });
 
-    await expect(service.login(email, password)).rejects.toBeInstanceOf(
-      UnauthorizedException,
-    );
+    const foreign = await prisma.tenant.create({
+      data: { name: `Foreign ${testId}`, slug: `auth-foreign-${testId}` },
+    });
     await expect(
-      prisma.auditEvent.count({
-        where: { actorUserId: user.id, action: 'AUTH_LOGIN' },
-      }),
-    ).resolves.toBe(loginAuditsBefore);
+      service.switchTenant(principal, foreign.id),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await prisma.tenant.delete({ where: { id: foreign.id } });
+  });
+
+  it('rejects an identity lookup once the membership is gone', async () => {
+    const { principal } = await service.login(email, password);
+    const membership = await prisma.tenantMembership.findFirstOrThrow({
+      where: { userId: principal.userId, tenantId: principal.tenantId },
+    });
+
+    await prisma.tenantMembership.delete({ where: { id: membership.id } });
+    try {
+      await expect(service.identityFor(principal)).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+    } finally {
+      await prisma.tenantMembership.create({
+        data: {
+          id: membership.id,
+          userId: membership.userId,
+          tenantId: membership.tenantId,
+          role: membership.role,
+          createdAt: membership.createdAt,
+        },
+      });
+    }
   });
 });

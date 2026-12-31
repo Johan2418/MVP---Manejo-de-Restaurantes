@@ -1,3 +1,9 @@
+> **Status (2026-08).** Historical document. The checkboxes below were never
+> ticked during execution, so **they do not reflect progress**. Tasks 1-10 are
+> largely implemented; task 11 (HubSpot) was never started; tasks 13-14 (IVR and
+> AI voice) remain out of scope. The state verified against the code lives in
+> [PLAN.md, "Estado real"](../../../PLAN.md#estado-real-2026-08).
+
 # Ecuador Restaurant Reservations Pilot Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

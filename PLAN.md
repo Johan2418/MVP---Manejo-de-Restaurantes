@@ -2,6 +2,11 @@
 
 > Documento vivo: definición del producto, stack tecnológico, arquitectura y roadmap.
 
+> **Cómo leer este documento.** Las secciones 1 a 4 describen la **visión y el
+> stack objetivo**: son el destino, no el inventario. Lo que existe hoy,
+> verificado contra el código, está en
+> [§ 5 — Estado real](#estado-real-2026-08).
+
 ## 1. Visión
 
 Sistema integral que gestiona las reservas de un restaurante a través de múltiples canales
@@ -20,7 +25,7 @@ IA en el futuro (voz, chat, reasignación automática de mesas).
 | Colas / jobs | Redis + BullMQ | Recordatorios, reintentos, flujos asíncronos de telefonía |
 | Tiempo real | WebSockets (Socket.io) | Agenda en vivo en todos los dispositivos |
 | Telefonía + mensajería | Twilio (Voz/IVR, SMS, WhatsApp Business API) | Un solo proveedor para los tres canales; soporta Media Streams (audio por WebSocket) para IA de voz futura |
-| Calendario | Adaptador (Google Calendar API + CalDAV) | 2-way sync, proveedor intercambiable |
+| Calendario | Adaptador (`CalendarAdapter`) | Proveedor intercambiable. Construido: Google Calendar, solo de salida. CalDAV se implementó y luego se retiró |
 | CRM | Adaptador (HubSpot / Zoho / CRM propio) | Misma interfaz, integración opcional |
 | Infraestructura | Docker Compose (Postgres, Redis, app) | Entorno de desarrollo reproducible; despliegue posterior a Fly.io/Railway/VPS |
 
@@ -92,69 +97,75 @@ Realtime) más adelante.
 
 ## 5. Roadmap
 
-| Fase | Alcance | Duración aprox. |
+| Fase | Alcance | Estado |
 |---|---|---|
-| **0 — Fundación** | Monorepo, NestJS + Next.js, Postgres + Prisma, Redis + BullMQ, Docker Compose, CI básico | 1–2 semanas |
-| **1 — Núcleo de reservas** | Modelo de dominio, CRUD de reservas, agenda UI (día/semana ✅, drag & drop ✅), detección de conflictos de mesas, estados y transiciones | 2–4 semanas |
-| **2 — Canales** | IVR de llamadas (recibir llamada → opciones → reserva), SMS/WhatsApp bidireccional, webhooks → eventos de dominio, panel de conversaciones | 4–6 semanas |
-| **3 — Automatización** | Recordatorios programados (SMS/llamada N horas antes), confirmación por respuesta del cliente ("1 para confirmar"), cancelación/reprogramación por mensaje, gestión de no-shows, idempotencia y reintentos | 6–8 semanas |
-| **4 — Integraciones** | Google Calendar 2-way sync ✅, CalDAV ✅, CRM propio ✅ (HubSpot/Zoho quedan opcionales) | 8–10 semanas |
-| **5 — Futuro: IA y analítica** | Analítica ✅ (ocupación + canales), reasignación automática de mesas ✅, chatbot WhatsApp/SMS ✅, agente de voz (Media Streams + OpenAI Realtime) ✅ | más adelante |
+| **0 — Fundación** | Monorepo, NestJS + Next.js, Postgres + Prisma, Redis + BullMQ, Docker Compose, CI | ✅ Completa |
+| **1 — Núcleo de reservas** | Modelo de dominio, CRUD de reservas, agenda día/semana, detección de conflictos, estados y transiciones | ✅ Completa |
+| **2 — Canales** | SMS/WhatsApp bidireccional, webhooks → eventos de dominio, panel de conversaciones | 🟡 Parcial — mensajería sí, **voz no** |
+| **3 — Automatización** | Recordatorios programados, confirmación por respuesta, no-shows, idempotencia y reintentos | ✅ Completa (por mensajería) |
+| **4 — Integraciones** | Google Calendar, CRM propio | 🟡 Parcial — espejo **solo de salida**; CalDAV retirado; HubSpot no implementado |
+| **5 — IA y analítica** | Analítica, chatbot de mensajería, agente de voz | 🟡 Parcial — analítica y chatbot sí, **agente de voz no conectado** |
+| **6 — Acceso y publicación** | Login web, guardia de sesión, página pública de reservas, despliegue | ✅ Completa |
 
-**Estado actual: Fases 1–5 completadas (2026-08).**
+### Estado real (2026-08)
 
-- ✅ **Fase 0 — Fundación**: monorepo (NestJS + Next.js + `@reservas/shared`),
-  Prisma/PostgreSQL + Redis/BullMQ en Docker Compose, health check en `/api/health`.
-- ✅ **Fase 1 — Núcleo de reservas**: modelo de dominio multi-tenant
-  (`Tenant` → `Restaurant` → `Table`/`OpeningHour`/`Guest`/`Reservation`), CRUD de
-  reservas con detección de conflictos de mesa (409) y transiciones de estado,
-  disponibilidad por franjas, agenda en la web con vista **día** (rejilla por
-  mesa/franja) y **semana** (lunes–domingo) y **drag & drop** de reservas entre
-  mesas/franjas (los conflictos se validan en el servidor).
-- ✅ **Fase 2 — Canales**: webhooks Twilio para SMS/WhatsApp y voz (IVR con menú
-  por tonos), modelo `Conversation`/`Message`, panel de conversaciones con
-  respuesta saliente, eventos `guest.replied`/`call.received`/`call.ended`.
-  *Pendiente: activar con credenciales reales de Twilio y webhooks de estado de
-  entrega.*
-- ✅ **Fase 3 — Automatización**: recordatorios programados (BullMQ,
-  `reminderHoursBefore` por restaurante) por SMS/WhatsApp o llamada IVR
-  (`reminderChannel` en el restaurante; las reservas por teléfono siempre se
-  recuerdan por llamada), confirmación/cancelación por respuesta del cliente
-  ("1"/"2" por SMS/WhatsApp y por teclas en la llamada), auto no-show /
-  auto-cancelación al final del turno, idempotencia de webhooks (`providerSid`
-  único) con reintentos y backoff exponencial, y outbox persistido de eventos.
-  *Pendiente: activar con credenciales reales de Twilio y webhooks de estado de
-  entrega de mensajería.*
-- ✅ **Fase 4 — Integraciones**: modelo `Integration` por restaurante
-  (credenciales en JSON privado, nunca expuestas), adaptadores Google Calendar
-  (OAuth2 con refresh automático) y **CalDAV** (URL + usuario/contraseña, con
-  REPORT calendar-query, PUT/DELETE e iCalendar RFC 5545) bajo la interfaz
-  intercambiable `CalendarAdapter`; sync 2-way: reservas confirmadas → eventos
-  (upsert por `reservationId` / `X-RESERVATION-ID`) y cambios externos → agenda
-  (reprogramación/cancelación), limpieza de eventos huérfanos, sync por eventos
-  (BullMQ `calendar-sync`) + cron cada 15 min (Job Scheduler); **CRM propio**:
-  perfil de comensal en `Guest` (preferencias, notas, visitas, consentimiento
-  LOPDP) con listado del restaurante y perfil con historial en el panel, bajo
-  el contrato `CrmAdapter` (HubSpot/Zoho se enchufan después).
-  *HubSpot/Zoho quedan como integración opcional futura.*
-- ✅ **Fase 5 — IA y analítica**: analítica en `.../analitica` — previsión de
-  ocupación (comensales vs. capacidad por día, próximos 14 días), informe de
-  canales (reservas por canal con desglose por estado y conversaciones,
-  últimos 30 días) y tasas de confirmación, cancelación y no-show
-  (`GET .../analytics/overview?days=14`). **Reasignación automática de mesas**:
-  al confirmar una reserva sin mesa se le asigna la mesa más pequeña libre que
-  quepa al grupo; al cancelar/completar/no-show se libera la mesa y se barre el
-  restaurante recolocando reservas activas sin mesa (greedy por hora de inicio;
-  botón "Auto-asignar" y `POST .../reservations/auto-assign`). **Chatbot
-  WhatsApp/SMS**: bot conversacional en español (saludos, horarios, flujo de
-  reserva guiado: comensales → fecha → hora → nombre) con estado persistido en
-  `Conversation.metadata`, integrado al webhook de mensajería y con el
-  confirmar/cancelar automático ya existente. **Agente de voz con IA**: puente
-  Twilio Media Streams ⇄ OpenAI Realtime (WebSocket en
-  `/api/channels/twilio/voice/ai-stream`, g711_ulaw 8 kHz, prompt del conserje
-  con los horarios reales del restaurante); sin `OPENAI_API_KEY` cae al IVR
-  clásico. *Para activar en producción: `OPENAI_API_KEY` (y las credenciales
-  Twilio ya existentes).*
+Verificado contra el código, no contra el plan.
+
+**✅ Funciona de punta a punta**
+
+- **Fundación**: monorepo (NestJS + Next.js + `@reservas/shared`), Prisma/PostgreSQL,
+  Redis/BullMQ, Docker Compose, CI con lint, typecheck, unitarios, e2e y build.
+- **Núcleo de reservas**: modelo multi-tenant (`Tenant` → `Restaurant` →
+  `Table`/`OpeningHour`/`Guest`/`Reservation`). Toda mutación pasa por un único
+  `ReservationApplicationService`, transaccional, con `SELECT … FOR UPDATE` y
+  auditoría + outbox en la misma transacción. **El doble booking es imposible a
+  nivel de base de datos** gracias a un constraint `EXCLUDE USING gist` sobre
+  `(tableId, rango temporal)`. Al crear se asigna la mesa más pequeña que quepa
+  al grupo; ante conflicto la respuesta trae franjas alternativas.
+- **Política de reservas**: zona horaria real por restaurante, horarios de
+  apertura, tiempo mínimo de antelación, tamaño máximo de grupo.
+- **Canales de mensajería**: webhook Twilio de SMS/WhatsApp entrante →
+  `Conversation`/`Message` con idempotencia por `providerSid`, respuestas
+  "1"/"2" que confirman o cancelan, panel de conversaciones con respuesta
+  saliente, y chatbot en español con flujo de reserva guiado.
+- **Automatización**: recordatorios BullMQ con `reminderHoursBefore` por
+  restaurante, auto no-show y auto-cancelación al final del turno, outbox con
+  reintentos, backoff, DLQ y endpoint de reproceso.
+- **Google Calendar**: OAuth con estado firmado de un solo uso, credenciales
+  cifradas en reposo, y espejo de reservas confirmadas.
+- **CRM propio**: perfil del comensal en `Guest` (preferencias, notas, visitas,
+  consentimiento LOPDP) tras el contrato `CrmAdapter`.
+- **Analítica**: previsión de ocupación e informe de canales, en la zona horaria
+  del restaurante.
+- **Acceso**: registro, login, guardia de sesión en el panel, cambio de
+  organización con rotación de sesión, y página pública de reservas en `/r/:slug`
+  con idempotencia y limitación de tasa.
+
+**❌ No implementado — y el plan anterior lo daba por hecho**
+
+| Lo que decía | La realidad |
+|---|---|
+| IVR de voz y recordatorios por llamada | Las cuatro rutas `/channels/twilio/voice*` **devuelven 404 a propósito**. La lógica de servicio existe pero está desconectada. Interruptor único: `apps/api/src/channels/voice-availability.ts` |
+| Agente de voz con OpenAI Realtime | `voice-ai.service.ts` está completo (256 líneas) pero su `attach(server)` **nunca se invoca** en `main.ts`: el WebSocket no existe en tiempo de ejecución |
+| Drag & drop en la agenda | No existe. La vista día es una lista ordenada por hora |
+| Botón "Auto-asignar" y `POST .../auto-assign` | No existen. Hay un test que verifica que el botón **no** esté |
+| CalDAV | Retirado. El adaptador está desconectado y hay un e2e que garantiza que siga así |
+| Google Calendar "2-way sync" | Solo de salida. `calendar-sync.service.ts` tiene `pulled: 0` fijo |
+| HubSpot | Solo el enum, las variables de entorno y los tipos. Cero código |
+| Canal de email | No existe ninguna dependencia ni código de envío |
+| Handoff a humano | `ConversationAutomationState.HUMAN_HANDOFF` está en el esquema y en los tipos, sin una sola referencia en código: **el bot no se puede pausar** |
+
+**Limitaciones conocidas del motor**
+
+- Una mesa por reserva: no se combinan mesas para grupos grandes.
+- Sin lista de espera ni depósitos.
+- Intervalo de franjas fijo en 30 minutos.
+- Modelos `ProviderEvent`, `CallSession` y `CallEvent` existen en el esquema sin
+  ningún uso.
+
+**Suites heredadas**: el test unitario de arquitectura y los 7 e2e que fallaban
+estaban desactualizados y ya se corrigieron, incluidos los dos de seguridad del
+OAuth de Google.
 
 ## 6. Consideraciones operativas
 
@@ -189,5 +200,12 @@ Realtime) más adelante.
   quedan como integración opcional detrás del contrato `CrmAdapter`.
 - [ ] ¿Pagos en línea para garantizar reservas (depósito/adelanto) en el alcance base?
   (Decisión de producto: implementar con Stripe/PayPal + gravity cuando se defina.)
-- [ ] ¿Despliegue inicial (Fly.io / Railway / VPS propio)?
-  (Decisión de producto/infra; el monorepo ya está listo para dockerizar.)
+- [x] **Despliegue inicial: Railway** — tres servicios (`web`, `api`, `worker`)
+  desde este repositorio, con job de despliegue en CI tras `verify`.
+  Procedimiento en [docs/runbooks/deployment.md](docs/runbooks/deployment.md).
+- [ ] ¿Reactivar el canal de voz? La lógica de servicio y el puente con OpenAI
+  Realtime ya están escritos; falta volver a cablear las rutas del webhook,
+  invocar `attach(server)` en el arranque y poner `TWILIO_VOICE_ENABLED` en
+  `true`. Hasta entonces los recordatorios por llamada se degradan a mensaje.
+- [ ] ¿Canal de email? Hoy no existe ninguna dependencia de envío; el correo del
+  comensal solo se espeja a Google Calendar.

@@ -39,3 +39,134 @@ jobs:
       - run: npm run build
       - if: ${{ always() }}
         run: npm run test:services:down
+
+  # Despliegue a Railway: tres servicios (web, API y worker) desde este mismo
+  # repositorio, como define el plan del piloto.
+  #
+  # El worker no es opcional: es quien corre los recordatorios y la sincronización
+  # de calendario. Si solo se despliega la API, las reservas se crean pero
+  # ningún recordatorio sale nunca.
+  deploy:
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    # Un despliegue a la vez, y sin cortar uno en curso a mitad de camino.
+    concurrency:
+      group: production-deploy
+      cancel-in-progress: false
+    steps:
+      # Sin nada configurado el job termina en verde sin desplegar, en vez de
+      # dejar main en rojo en un repositorio todavía sin hosting. Con una
+      # configuración a medias falla: parecería desplegado sin estarlo.
+      - id: guard
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+          DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
+          API_URL: ${{ vars.PRODUCTION_API_URL }}
+          WEB_URL: ${{ vars.PRODUCTION_WEB_URL }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$RAILWAY_TOKEN$DATABASE_URL$API_URL$WEB_URL" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Despliegue omitido: no hay hosting configurado."
+            exit 0
+          fi
+          for name in RAILWAY_TOKEN DATABASE_URL API_URL WEB_URL; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Configuración de despliegue incompleta: falta $name. Ver docs/runbooks/deployment.md."
+              exit 1
+            fi
+          done
+          # Si main ya avanzó, publicar este commit sería volver atrás.
+          latest="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          if [ "$latest" != "$GITHUB_SHA" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Despliegue omitido: main ya tiene un commit más nuevo."
+            exit 0
+          fi
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+
+      - if: steps.guard.outputs.configured == 'true'
+        uses: actions/checkout@v4
+      - if: steps.guard.outputs.configured == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - if: steps.guard.outputs.configured == 'true'
+        run: npm ci
+      - if: steps.guard.outputs.configured == 'true'
+        run: npm install -g @railway/cli
+
+      # La migración de exclusión necesita un backfill y una ventana de
+      # mantenimiento cuando ya hay datos. Si está pendiente, se detiene acá.
+      - if: steps.guard.outputs.configured == 'true'
+        name: Comprobar migración de exclusión
+        env:
+          DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
+        run: |
+          # psql no acepta los parámetros propios de Prisma (?schema=...).
+          url="${DATABASE_URL%%\?*}"
+          query() { psql "$url" -At -v ON_ERROR_STOP=1 -c "$1"; }
+          existing="$(query "SELECT to_regclass('public.reservations') IS NOT NULL")"
+          if [ "$existing" = "f" ]; then exit 0; fi
+          applied="$(query "SELECT EXISTS (SELECT 1 FROM _prisma_migrations WHERE migration_name = '20260817020000_reservation_exclusion' AND finished_at IS NOT NULL AND rolled_back_at IS NULL)")"
+          if [ "$applied" != "t" ]; then
+            echo "::error::Falta la migración de exclusión. Seguir docs/runbooks/reservation-exclusion-deploy.md antes de desplegar."
+            exit 1
+          fi
+
+      # Las migraciones van ANTES de publicar la API: el código nuevo puede
+      # depender de columnas nuevas, nunca al revés. Se usa `migrate deploy`,
+      # que solo aplica migraciones ya versionadas y jamás genera una nueva.
+      - if: steps.guard.outputs.configured == 'true'
+        name: Aplicar migraciones
+        env:
+          DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
+        run: npm run db:deploy
+
+      - if: steps.guard.outputs.configured == 'true'
+        name: Desplegar API
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: |
+          echo "API_DEPLOY_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+          railway up --service "${{ vars.RAILWAY_API_SERVICE || 'api' }}" --ci
+
+      - if: steps.guard.outputs.configured == 'true'
+        name: Desplegar worker
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: railway up --service "${{ vars.RAILWAY_WORKER_SERVICE || 'worker' }}" --ci
+
+      - if: steps.guard.outputs.configured == 'true'
+        name: Desplegar web
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: railway up --service "${{ vars.RAILWAY_WEB_SERVICE || 'web' }}" --ci
+
+      # `railway up --ci` termina al compilar, no cuando el servicio arranca.
+      # El uptime distingue la API nueva de la anterior, que sigue respondiendo
+      # mientras la nueva no esté lista.
+      - if: steps.guard.outputs.configured == 'true'
+        name: Comprobar servicios
+        env:
+          API_URL: ${{ vars.PRODUCTION_API_URL }}
+          WEB_URL: ${{ vars.PRODUCTION_WEB_URL }}
+        run: |
+          get() { curl -fsS --max-time 10 "$1"; }
+          new_api() {
+            body="$(get "$API_URL/api/health")" || return 1
+            node -e 'process.exit(JSON.parse(process.argv[1]).uptime < Number(process.argv[2]) ? 0 : 1)' \
+              "$body" "$(( $(date +%s) - API_DEPLOY_STARTED ))"
+          }
+          for attempt in $(seq 1 30); do
+            if new_api && get "$API_URL/api/health/worker" > /dev/null && get "$WEB_URL/login" > /dev/null; then
+              echo "API, worker y web responden."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Los servicios no quedaron sanos. Ver 'Si un despliegue falla' en docs/runbooks/deployment.md."
+          exit 1
