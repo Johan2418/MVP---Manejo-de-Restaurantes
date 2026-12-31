@@ -32,6 +32,16 @@ function formatSlot(startsAt: string, timezone: string): string {
   }).format(new Date(startsAt));
 }
 
+/** Día local del restaurante para una franja ISO. */
+function formatDay(startsAt: string, timezone: string): string {
+  return new Intl.DateTimeFormat("es-EC", {
+    timeZone: timezone,
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+  }).format(new Date(startsAt));
+}
+
 /**
  * `startsAtLocal` viaja como YYYY-MM-DDTHH:MM en la zona del restaurante, que
  * es lo que espera el DTO publico. Se deriva de la franja ISO reformateandola
@@ -178,6 +188,14 @@ export default function PublicBookingPage() {
     [restaurant?.maxPartySize],
   );
 
+  // Las franjas valen solo para la fecha y el grupo con que se buscaron. Si
+  // sobrevivieran al cambio, se reservaría el día anterior sin avisar.
+  function clearSlots() {
+    setSlots(null);
+    setSelected(null);
+    setAlternatives([]);
+  }
+
   async function search(event: FormEvent) {
     event.preventDefault();
     setError(null);
@@ -271,6 +289,14 @@ export default function PublicBookingPage() {
           {restaurant.name} recibió tu solicitud para {partySize} persona(s). Te
           confirmaremos por mensaje.
         </p>
+        {selected && (
+          <p className="text-sm text-gray-600">
+            <strong>
+              {formatDay(selected.startsAt, timezone)},{" "}
+              {formatSlot(selected.startsAt, timezone)}
+            </strong>
+          </p>
+        )}
         <p className="text-sm text-gray-500">
           Referencia:{" "}
           <span className="font-mono">{confirmed.reservationId}</span>
@@ -307,7 +333,11 @@ export default function PublicBookingPage() {
             required
             value={date}
             min={todayIn(timezone)}
-            onChange={(e) => setDate(e.target.value)}
+            disabled={searching || submitting}
+            onChange={(e) => {
+              setDate(e.target.value);
+              clearSlots();
+            }}
             className="rounded-md border border-gray-300 px-3 py-2 outline-none focus:border-gray-500"
           />
         </label>
@@ -316,7 +346,11 @@ export default function PublicBookingPage() {
           <span className="font-medium">Personas</span>
           <select
             value={partySize}
-            onChange={(e) => setPartySize(Number(e.target.value))}
+            disabled={searching || submitting}
+            onChange={(e) => {
+              setPartySize(Number(e.target.value));
+              clearSlots();
+            }}
             className="rounded-md border border-gray-300 px-3 py-2 outline-none focus:border-gray-500"
           >
             {partySizes.map((size) => (
@@ -350,7 +384,8 @@ export default function PublicBookingPage() {
           className="flex flex-col gap-4 border-t border-gray-200 pt-5"
         >
           <p className="text-sm text-gray-600">
-            Reservando para las{" "}
+            Reservando para el{" "}
+            <strong>{formatDay(selected.startsAt, timezone)}</strong> a las{" "}
             <strong>{formatSlot(selected.startsAt, timezone)}</strong>,{" "}
             {partySize} persona(s).
           </p>

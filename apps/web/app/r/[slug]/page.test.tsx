@@ -112,6 +112,39 @@ describe("public booking page", () => {
     expect(keys[0]).toBe("web-11111111-1111-4111-8111-111111111111");
   });
 
+  test("drops the chosen slot when the date or party size changes", async () => {
+    const availability = {
+      date: "2031-08-18",
+      partySize: 2,
+      durationMinutes: 90,
+      slots: [slot],
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(restaurant))
+      .mockImplementation(async () => jsonResponse(availability));
+    vi.stubGlobal("fetch", fetchMock);
+    await searchSlots(fetchMock);
+
+    for (const [label, value] of [
+      ["Fecha", "2031-08-20"],
+      ["Personas", "4"],
+    ]) {
+      fireEvent.click(await screen.findByRole("button", { name: "18:00" }));
+      expect(screen.getByText(/18 de agosto/)).toBeInTheDocument();
+
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+      expect(
+        screen.queryByRole("button", { name: "18:00" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Confirmar reserva" }),
+      ).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Ver horarios" }));
+    }
+  });
+
   test("offers the alternatives returned with a 409 and rotates the key", async () => {
     const alternative = {
       startsAt: "2031-08-19T00:00:00.000Z",

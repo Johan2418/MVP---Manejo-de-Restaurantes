@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import type { ReactNode } from "react";
 import { useState } from "react";
 import { useLogout, useSession, switchTenant } from "@/lib/auth";
@@ -55,7 +54,6 @@ function StatusScreen({ children }: { children: ReactNode }) {
 }
 
 function SessionHeader({ identity }: { identity: AuthIdentity }) {
-  const router = useRouter();
   const doLogout = useLogout();
   const [error, setError] = useState<string | null>(null);
   const [switching, setSwitching] = useState(false);
@@ -70,10 +68,10 @@ function SessionHeader({ identity }: { identity: AuthIdentity }) {
     setSwitching(true);
     try {
       await switchTenant(tenantId);
-      // El cambio de tenant emite una cookie nueva: se vuelve al listado para
-      // que ninguna vista quede apuntando al tenant anterior.
-      router.replace("/");
-      router.refresh();
+      // El cambio de tenant emite una cookie nueva. Hace falta una carga
+      // completa: la navegacion del router conserva el estado del cliente y, ya
+      // estando en "/", la vista seguiria mostrando el tenant anterior.
+      window.location.assign("/");
     } catch (err) {
       setError((err as Error).message);
       setSwitching(false);
