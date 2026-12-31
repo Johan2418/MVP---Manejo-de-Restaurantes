@@ -7,6 +7,14 @@ WhatsApp. Cada organización ve solo sus propios datos.
 
 **Stack:** NestJS · Next.js · PostgreSQL · Prisma · Redis · BullMQ · Twilio
 
+![Agenda del día con reservas confirmadas y solicitadas](docs/images/agenda.png)
+
+| Página pública de reservas | Conversaciones por SMS y WhatsApp |
+|---|---|
+| ![Elección de fecha, hora y datos de contacto](docs/images/reserva-publica.png) | ![Conversación de WhatsApp con una clienta](docs/images/conversaciones.png) |
+
+_Capturas con datos de ejemplo._
+
 ## Decisiones técnicas
 
 - **Sin doble reserva, aunque dos solicitudes lleguen a la vez.** PostgreSQL
