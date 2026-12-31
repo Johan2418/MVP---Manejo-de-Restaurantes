@@ -151,6 +151,42 @@ describe('authentication sessions (e2e)', () => {
     await expect(redis.get(`auth:session:${sessionId}`)).resolves.toBeNull();
   });
 
+  it('rejects cross-site writes and keeps the session alive', async () => {
+    const login = await request(app.getHttpServer())
+      .post('/api/auth/login')
+      .send({ email: loginEmail, password })
+      .expect(201);
+    const cookie = login.headers['set-cookie'][0].split(';', 1)[0];
+    sessionKeys.add(`session:${cookie.split('=', 2)[1].split('.', 1)[0]}`);
+    const { tenantId } = (login.body as TestIdentity).principal;
+    const trusted = 'http://localhost:3000';
+
+    for (const origin of ['https://attacker.example', 'null']) {
+      await request(app.getHttpServer())
+        .post('/api/auth/tenant')
+        .set('Cookie', cookie)
+        .set('Origin', origin)
+        .type('form')
+        .send({ tenantId })
+        .expect(403);
+      await request(app.getHttpServer())
+        .post('/api/auth/logout')
+        .set('Cookie', cookie)
+        .set('Origin', origin)
+        .expect(403);
+    }
+
+    await request(app.getHttpServer())
+      .get('/api/auth/me')
+      .set('Cookie', cookie)
+      .expect(200);
+    await request(app.getHttpServer())
+      .post('/api/auth/logout')
+      .set('Cookie', cookie)
+      .set('Origin', trusted)
+      .expect(201);
+  });
+
   it('logs in a multi-tenant user and lists every membership', async () => {
     const user = await prisma.user.findUniqueOrThrow({
       where: { email: loginEmail },

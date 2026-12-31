@@ -1,4 +1,5 @@
-import type { CookieOptions } from 'express';
+import { ForbiddenException } from '@nestjs/common';
+import type { CookieOptions, Request } from 'express';
 import { ConfigService } from '@nestjs/config';
 
 export const SESSION_COOKIE_NAME = 'session';
@@ -30,6 +31,34 @@ export function sessionCookieOptions(config: ConfigService): CookieOptions {
     path: '/',
     ...(domain ? { domain } : {}),
   };
+}
+
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+/**
+ * Rechaza escrituras que llegan desde un sitio ajeno al frontend.
+ *
+ * CORS no alcanza: un formulario HTML de otro sitio se envia sin preflight, y
+ * con `SameSite=none` el navegador le adjunta la cookie. Los navegadores
+ * siempre mandan `Origin` en un POST cross-site; su ausencia indica un cliente
+ * que no es un navegador. Sin configuracion no se confia en ningun origen.
+ */
+export function assertTrustedOrigin(
+  request: Request,
+  config: ConfigService | undefined,
+): void {
+  const origin = request.headers.origin;
+  if (origin === undefined || SAFE_METHODS.has(request.method)) return;
+
+  const trusted = (
+    config?.get<string>('CORS_ORIGINS')?.trim() ||
+    (config ? 'http://localhost:3000' : '')
+  )
+    .split(',')
+    .map((value) => value.trim());
+  if (!trusted.includes(origin)) {
+    throw new ForbiddenException('Untrusted request origin');
+  }
 }
 
 export function readCookie(

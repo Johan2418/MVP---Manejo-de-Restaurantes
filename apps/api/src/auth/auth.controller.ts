@@ -17,6 +17,7 @@ import { RegisterDto } from './dto/register.dto';
 import { SwitchTenantDto } from './dto/switch-tenant.dto';
 import {
   SESSION_COOKIE_NAME,
+  assertTrustedOrigin,
   readCookie,
   sessionCookieOptions,
 } from './session-cookie';
@@ -90,6 +91,7 @@ export class AuthController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<{ success: true }> {
+    assertTrustedOrigin(request, this.config);
     const signedSessionId = readCookie(
       request.headers.cookie,
       SESSION_COOKIE_NAME,
