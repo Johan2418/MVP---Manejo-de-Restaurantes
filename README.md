@@ -30,8 +30,9 @@ _Capturas con datos de ejemplo._
 - **Sesiones en el servidor.** La cookie es `HttpOnly`, y las escrituras que
   llegan desde otro sitio se rechazan.
   [Pruebas](apps/api/test/auth-session.e2e-spec.ts).
-- **Eventos que no se pierden.** Cada cambio de una reserva guarda su evento en
-  la misma transacción (patrón outbox), y un worker lo procesa con reintentos.
+- **Recordatorios que no se pierden.** Cada cambio de una reserva guarda en la
+  misma transacción la tarea de actualizar su recordatorio (patrón outbox), y un
+  worker la procesa con reintentos.
 - **Webhooks y credenciales protegidos.** Se verifica la firma de Twilio, y las
   credenciales de las integraciones se guardan cifradas con AES-256-GCM.
 
@@ -81,7 +82,8 @@ El detalle verificado contra el código está en
 
 4. Abrir <http://localhost:3000/registro> y crear la organización.
 
-Twilio y Google Calendar son opcionales y requieren credenciales propias.
+Twilio y Google Calendar son opcionales y requieren credenciales propias. Los
+recordatorios necesitan además el proceso `worker`: ver [Despliegue](#despliegue).
 
 ## Scripts principales
 
