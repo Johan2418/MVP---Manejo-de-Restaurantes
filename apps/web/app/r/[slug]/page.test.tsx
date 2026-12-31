@@ -186,6 +186,41 @@ describe("public booking page", () => {
     ).not.toBeInTheDocument();
   });
 
+  test("removes the taken slot when there are no alternatives", async () => {
+    const other = { ...slot, startsAt: "2031-08-19T01:00:00.000Z" };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(restaurant))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          date: "2031-08-18",
+          partySize: 2,
+          durationMinutes: 90,
+          slots: [slot, other],
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ error: "NO_AVAILABILITY", alternatives: [] }, 409),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await searchSlots(fetchMock);
+    fireEvent.click(await screen.findByRole("button", { name: "18:00" }));
+    fireEvent.change(screen.getByLabelText("Nombre"), {
+      target: { value: "Ana" },
+    });
+    fireEvent.change(screen.getByLabelText("Teléfono"), {
+      target: { value: "+593999999999" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar reserva" }));
+
+    expect(await screen.findByText(/Elige otro horario/)).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "18:00" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "20:00" })).toBeInTheDocument();
+  });
+
   test("lets the customer book again after a lost response and changed data", async () => {
     const fetchMock = vi
       .fn()
