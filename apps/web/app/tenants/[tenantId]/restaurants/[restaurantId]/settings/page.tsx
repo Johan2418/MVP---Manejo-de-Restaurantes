@@ -255,6 +255,7 @@ function BookingPagePublication({
 }) {
   const [slug, setSlug] = useState("");
   const [published, setPublished] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -268,6 +269,7 @@ function BookingPagePublication({
         if (!active) return;
         setPublished(restaurant.bookingSlug ?? null);
         setSlug(restaurant.bookingSlug ?? "");
+        setLoaded(true);
       })
       .catch((reason: Error) => {
         if (active) setError(reason.message);
@@ -299,6 +301,19 @@ function BookingPagePublication({
   }
 
   if (loading) return null;
+
+  // Sin el estado real no se ofrece publicar ni se afirma "Sin publicar": la
+  // página podría estar abierta al público.
+  if (!loaded) {
+    return (
+      <p
+        role="alert"
+        className="max-w-3xl rounded-md bg-red-50 px-3 py-2 text-sm text-red-700"
+      >
+        No se pudo comprobar si la página pública está publicada: {error}
+      </p>
+    );
+  }
 
   return (
     <section

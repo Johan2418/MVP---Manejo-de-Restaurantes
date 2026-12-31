@@ -165,6 +165,22 @@ describe("reservation policy settings", () => {
     );
   });
 
+  test("does not claim the booking page is unpublished when loading fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      routedFetch({
+        policyGet: () => jsonResponse({ ...policy, canEdit: true }),
+        restaurantGet: () => jsonResponse({ message: "Boom" }, 500),
+      }),
+    );
+
+    render(<SettingsPage />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/No se pudo comprobar.*Boom/);
+    expect(screen.queryByText("Sin publicar")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Publicar" })).not.toBeInTheDocument();
+  });
+
   test("shows server errors and preserves entered values", async () => {
     const fetchMock = routedFetch({
       policyGet: () => jsonResponse({ ...policy, canEdit: true }),
