@@ -23,6 +23,7 @@
     "test:services:ports": "docker compose -p reservas-pilot-test port postgres-test 5432 && docker compose -p reservas-pilot-test port redis-test 6379",
     "test:guards": "node --test scripts/test/*.test.mjs",
     "test:focused-guard": "node scripts/assert-no-focused-tests.mjs apps/api apps/web packages",
+    "test:api": "node scripts/with-test-service-env.mjs -- npm run test --workspace api -- --runInBand",
     "test:api:e2e": "node scripts/with-test-service-env.mjs -- npm run test:e2e --workspace api -- --runInBand",
     "test:db:deploy": "node scripts/with-test-service-env.mjs -- npm run prisma:deploy:reservation-exclusion --workspace api",
     "db:migrate": "npm run prisma:migrate --workspace api",

@@ -177,7 +177,8 @@ describe('reminder reconcile outbox worker', () => {
       availableAt: new Date('2099-08-17T12:00:00.000Z'),
     });
     const queue = new RetryableQueue();
-    queue.failuresRemaining = 5;
+    // Each attempt removes two jobs in parallel, so it consumes two failures.
+    queue.failuresRemaining = 5 * 2;
     const worker = makeWorker(prisma, queue);
     let now = new Date('2099-08-17T12:00:00.000Z');
 

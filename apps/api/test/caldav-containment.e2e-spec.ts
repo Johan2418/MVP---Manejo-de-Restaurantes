@@ -19,6 +19,8 @@ import { createPilotTestEnv } from './support/test-environment';
 for (const [name, value] of Object.entries(createPilotTestEnv())) {
   if (value !== undefined && !process.env[name]) process.env[name] = value;
 }
+// Enabled so the request reaches the CalDAV check instead of the feature gate.
+process.env.GOOGLE_CALENDAR_ENABLED = 'true';
 
 describe('CalDAV containment (e2e)', () => {
   const testId = `${process.pid}-${Date.now()}`;

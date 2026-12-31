@@ -10,12 +10,6 @@ jobs:
     env:
       NODE_ENV: test
       SESSION_SECRET: ci-session-secret-with-at-least-thirty-two-characters
-      # base64 de exactamente 32 bytes, que es lo que exige
-      # credentialEncryptionKey() en env.validation.ts. El valor anterior
-      # ("ci-credential-encryption-key") no lo era: CI corria con un contrato
-      # mas debil que el documentado en .env.example.
-      # Clave desechable para bases efimeras de CI: nunca reutilizar fuera de aqui.
-      CREDENTIAL_ENCRYPTION_KEY: JnUkhaNFmsNDLfTELEJQivsub5l7Xi3MPyergZw2eFc=
       PUBLIC_APP_URL: http://localhost:3000
       API_PUBLIC_URL: http://localhost:3001
       TWILIO_ENABLED: "false"
@@ -30,13 +24,14 @@ jobs:
       - run: npm ci
       - run: npm run test:services:up
       - run: npm run db:generate
+      - run: npm run build:shared
       - run: npm run test:db:deploy
       - run: npm run test:guards
       - run: npm run test:focused-guard
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run test --workspace @reservas/shared -- --runInBand
-      - run: npm run test --workspace api -- --runInBand
+      - run: npm run test:api
       - run: npm run test:api:e2e
       - run: npm run test --workspace web
       - run: npx playwright install --with-deps chromium

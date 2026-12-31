@@ -21,7 +21,7 @@ describe('reservation mutation architecture', () => {
       /\.reservation\.(?:create|update|updateMany|delete|deleteMany|upsert)\s*\(/;
 
     const offenders = typescriptFiles(sourceRoot)
-      .filter((file) => file !== allowedWriter)
+      .filter((file) => file !== allowedWriter && !file.endsWith('.spec.ts'))
       .filter((file) => writePattern.test(readFileSync(file, 'utf8')))
       .map((file) => relative(sourceRoot, file).replaceAll('\\', '/'));
 

@@ -163,10 +163,9 @@ Verificado contra el código, no contra el plan.
 - Modelos `ProviderEvent`, `CallSession` y `CallEvent` existen en el esquema sin
   ningún uso.
 
-**Suites en rojo heredadas** (preexistentes, no introducidas por el trabajo
-reciente): 1 test unitario de arquitectura y 7 e2e, entre ellos dos de seguridad
-del OAuth de Google que **nunca se han ejecutado en verde** porque el arnés de
-pruebas fuerza la integración a apagada.
+**Suites heredadas**: el test unitario de arquitectura y los 7 e2e que fallaban
+estaban desactualizados y ya se corrigieron, incluidos los dos de seguridad del
+OAuth de Google.
 
 ## 6. Consideraciones operativas
 

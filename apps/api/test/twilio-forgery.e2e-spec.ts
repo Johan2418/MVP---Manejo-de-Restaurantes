@@ -186,6 +186,9 @@ describe('Twilio webhook forgery containment (e2e)', () => {
       enableCors: jest.fn(),
       listen: jest.fn().mockResolvedValue(undefined),
       getHttpServer: jest.fn(),
+      getHttpAdapter: jest
+        .fn()
+        .mockReturnValue({ getInstance: () => ({ set: jest.fn() }) }),
       get: jest.fn(),
     };
     jest.spyOn(NestFactory, 'create').mockResolvedValue(runtimeApp as never);

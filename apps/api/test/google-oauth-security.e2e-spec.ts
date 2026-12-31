@@ -19,7 +19,7 @@ const enabledEnv = createPilotTestEnv({
 const previousEnv = new Map<string, string | undefined>();
 for (const [name, value] of Object.entries(enabledEnv)) {
   previousEnv.set(name, process.env[name]);
-  if (value !== undefined && !process.env[name]) process.env[name] = value;
+  if (value !== undefined) process.env[name] = value;
 }
 
 describe('Google OAuth state security (e2e)', () => {
