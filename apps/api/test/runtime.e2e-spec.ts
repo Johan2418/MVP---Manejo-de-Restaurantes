@@ -27,6 +27,9 @@ describe('runtime process entry points', () => {
       enableCors: jest.fn(),
       listen: jest.fn().mockResolvedValue(undefined),
       getHttpServer: jest.fn(),
+      getHttpAdapter: jest
+        .fn()
+        .mockReturnValue({ getInstance: () => ({ set: jest.fn() }) }),
       get: jest.fn().mockReturnValue({ attach: jest.fn() }),
     };
     jest.spyOn(NestFactory, 'create').mockResolvedValue(app as never);

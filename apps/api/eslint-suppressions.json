@@ -47,35 +47,19 @@
       "count": 3
     }
   },
-  "src/integrations/calendar/calendar-sync.processor.ts": {
-    "prettier/prettier": {
-      "count": 2
-    }
-  },
   "src/integrations/calendar/calendar-sync.service.ts": {
     "@typescript-eslint/no-unnecessary-type-assertion": {
-      "count": 3
-    },
-    "prettier/prettier": {
-      "count": 6
-    }
-  },
-  "src/integrations/calendar/calendar.adapter.ts": {
-    "prettier/prettier": {
-      "count": 2
+      "count": 1
     }
   },
   "src/integrations/calendar/google-calendar.adapter.ts": {
     "@typescript-eslint/unbound-method": {
       "count": 1
-    },
-    "prettier/prettier": {
-      "count": 3
     }
   },
   "src/integrations/integrations.service.ts": {
     "@typescript-eslint/no-unnecessary-type-assertion": {
-      "count": 8
+      "count": 2
     },
     "@typescript-eslint/no-unused-vars": {
       "count": 1

@@ -3,6 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { Channel } from '@prisma/client';
 import request from 'supertest';
 import { App } from 'supertest/types';
+import twilio from 'twilio';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { ReservationApplicationService } from '../src/reservations/reservation-application.service';
@@ -12,6 +13,14 @@ import { createPilotTestEnv } from './support/test-environment';
 for (const [name, value] of Object.entries(createPilotTestEnv())) {
   if (value !== undefined && !process.env[name]) process.env[name] = value;
 }
+const API_PUBLIC_URL = 'https://api.reservas.example.test';
+const TWILIO_AUTH_TOKEN = 'twilio-test-auth-token';
+// No account SID, so replies are recorded without calling the Twilio API.
+Object.assign(process.env, {
+  API_PUBLIC_URL,
+  TWILIO_ENABLED: 'true',
+  TWILIO_AUTH_TOKEN,
+});
 
 type PolicyHttpBody = {
   timezone: string;
@@ -520,14 +529,24 @@ describe('restaurant reservation policy (e2e)', () => {
       '13:00',
       'Policy WhatsApp Guest',
     ].entries()) {
+      const path = '/api/channels/twilio/messages';
+      const payload = {
+        From: `whatsapp:${whatsappPhone}`,
+        To: `whatsapp:${twilioPhoneNumber}`,
+        Body: body,
+        MessageSid: `policy-whatsapp-${testId}-${index}`,
+      };
       await request(app.getHttpServer())
-        .post('/api/channels/twilio/messages')
-        .send({
-          From: `whatsapp:${whatsappPhone}`,
-          To: `whatsapp:${twilioPhoneNumber}`,
-          Body: body,
-          MessageSid: `policy-whatsapp-${testId}-${index}`,
-        })
+        .post(path)
+        .set(
+          'X-Twilio-Signature',
+          twilio.getExpectedTwilioSignature(
+            TWILIO_AUTH_TOKEN,
+            `${API_PUBLIC_URL}${path}`,
+            payload,
+          ),
+        )
+        .send(payload)
         .expect(200);
     }
 
