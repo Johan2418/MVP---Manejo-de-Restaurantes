@@ -5,6 +5,7 @@ import { Channel, ReservationStatus } from '@prisma/client';
 import { DOMAIN_EVENTS, TenantId } from '@reservas/shared';
 import { ChannelsService } from '../channels/channels.service';
 import { TwilioService } from '../channels/twilio.service';
+import { TWILIO_VOICE_ENABLED } from '../channels/voice-availability';
 import { DomainEventsService } from '../domain-events/domain-events.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ReservationApplicationService } from '../reservations/reservation-application.service';
@@ -224,16 +225,24 @@ export class RemindersProcessor extends WorkerHost {
    * Canal del recordatorio: PHONE si el restaurante lo configuró así o si la
    * reserva llegó por teléfono; si no, SMS/WhatsApp según la preferencia del
    * restaurante (o el canal de origen de la reserva).
+   *
+   * Con el canal de voz apagado (`TWILIO_VOICE_ENABLED`), PHONE se degrada a
+   * mensaje: la llamada se realizaría igual, pero sus callbacks responden 404,
+   * así que el cliente marcaría 1 para confirmar sin que nada lo escuche —
+   * y la reserva ya habría quedado marcada como recordada.
    */
   private reminderChannelFor(
     restaurant: { reminderChannel: Channel },
     reservation: { channel: Channel },
   ): Channel {
-    if (
+    const wantsPhone =
       restaurant.reminderChannel === Channel.PHONE ||
-      reservation.channel === Channel.PHONE
-    ) {
-      return Channel.PHONE;
+      reservation.channel === Channel.PHONE;
+    if (wantsPhone) {
+      if (TWILIO_VOICE_ENABLED) return Channel.PHONE;
+      this.logger.warn(
+        'Recordatorio por llamada degradado a mensaje: el canal de voz está deshabilitado',
+      );
     }
     if (
       restaurant.reminderChannel === Channel.SMS ||

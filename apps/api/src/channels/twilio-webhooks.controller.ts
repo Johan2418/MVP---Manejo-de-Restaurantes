@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { ChannelsService } from './channels.service';
 import { TwilioSignatureGuard } from './twilio-signature.guard';
+import { TWILIO_VOICE_ENABLED } from './voice-availability';
 
 /**
  * Webhooks públicos que Twilio invoca (SMS, WhatsApp y voz).
@@ -75,7 +76,16 @@ export class TwilioWebhooksController {
     this.voiceUnavailable();
   }
 
+  /**
+   * El canal de voz sigue apagado: ver `voice-availability.ts`, que es lo que
+   * impide ademas que un recordatorio se envie como llamada sin retorno.
+   */
   private voiceUnavailable(): never {
+    if (TWILIO_VOICE_ENABLED) {
+      throw new Error(
+        'Voice callbacks are marked enabled but no handler is wired yet',
+      );
+    }
     throw new NotFoundException(
       'Twilio voice callbacks are not enabled for this pilot',
     );

@@ -260,6 +260,53 @@ describe('RemindersProcessor occurrence fence', () => {
   );
 });
 
+describe('RemindersProcessor voice degradation', () => {
+  const occurrence = '2099-08-17T17:00:00.000Z';
+
+  it.each([
+    ['restaurant preference', Channel.PHONE, Channel.WHATSAPP],
+    ['reservation origin', Channel.WHATSAPP, Channel.PHONE],
+  ])(
+    'never places a call when voice is disabled (%s)',
+    async (_case, reminderChannel, reservationChannel) => {
+      const fixture = createFixture(occurrence);
+      fixture.reservation.restaurant.reminderChannel = reminderChannel;
+      fixture.reservation.channel = reservationChannel;
+      fixture.reservations.isCurrentReminderOccurrence.mockResolvedValue(true);
+      fixture.reservations.deliverReminderForOccurrence.mockImplementation(
+        async (
+          _input: object,
+          _context: object,
+          deliver: () => Promise<void>,
+        ) => {
+          await deliver();
+          return true;
+        },
+      );
+      const processor = createProcessor(fixture);
+
+      await processor.process(
+        job('send-reminder', {
+          reservationId: 'reservation-1',
+          occurrenceStartsAt: occurrence,
+          occurrenceDurationMinutes: 90,
+        }),
+      );
+
+      // Los callbacks de voz devuelven 404: una llamada saliente dejaria al
+      // cliente marcando 1 contra el vacio, con la reserva ya marcada como
+      // recordada. Se degrada a mensaje en vez de romper el circuito.
+      expect(fixture.channels.sendVoiceReminder).not.toHaveBeenCalled();
+      expect(fixture.channels.sendToGuest).toHaveBeenCalledWith(
+        'restaurant-1',
+        'guest-1',
+        Channel.WHATSAPP,
+        expect.any(String),
+      );
+    },
+  );
+});
+
 function job(
   name: 'send-reminder' | 'auto-no-show',
   data: {
@@ -281,14 +328,14 @@ function createFixture(startsAt: string) {
     durationMinutes: 90,
     partySize: 2,
     status: ReservationStatus.REQUESTED as ReservationStatus,
-    channel: Channel.WHATSAPP,
+    channel: Channel.WHATSAPP as Channel,
     reminderSentAt: null,
     guest: { id: 'guest-1', name: 'Ana' },
     restaurant: {
       id: 'restaurant-1',
       name: 'Casa Prueba',
       timezone: 'UTC',
-      reminderChannel: Channel.WHATSAPP,
+      reminderChannel: Channel.WHATSAPP as Channel,
     },
   };
   const prisma = {
