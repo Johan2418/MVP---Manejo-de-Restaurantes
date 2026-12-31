@@ -1,9 +1,33 @@
-# Reservas — SaaS de automatización de reservas para restaurantes
+# Reservas: plataforma multi-tenant para restaurantes
 
-Sistema multi-tenant (país objetivo: Ecuador) para gestionar reservas a través de
-varios canales, centralizar la agenda y reducir la carga manual del personal.
+[![CI](https://github.com/Johan2418/MVP---Manejo-de-Restaurantes/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Johan2418/MVP---Manejo-de-Restaurantes/actions/workflows/ci.yml)
 
-**Estado (2026-08)**
+MVP que reúne en una sola agenda las reservas que llegan por la web, SMS y
+WhatsApp. Cada organización ve solo sus propios datos.
+
+**Stack:** NestJS · Next.js · PostgreSQL · Prisma · Redis · BullMQ · Twilio
+
+## Decisiones técnicas
+
+- **Sin doble reserva, aunque dos solicitudes lleguen a la vez.** PostgreSQL
+  rechaza las reservas activas que se superponen en la misma mesa, con una
+  restricción `EXCLUDE`. Lo cubre una
+  [prueba de concurrencia](apps/api/test/reservation-concurrency.e2e-spec.ts).
+- **Reintentos seguros en la página pública.** Cada intento lleva una clave de
+  idempotencia: repetir el mismo envío no crea otra reserva.
+  [Pruebas](apps/api/test/public-booking.e2e-spec.ts).
+- **Aislamiento entre organizaciones.** La API compara la organización y el rol
+  de la sesión con los de cada ruta.
+  [Pruebas](apps/api/test/auth-tenant-isolation.e2e-spec.ts).
+- **Sesiones en el servidor.** La cookie es `HttpOnly`, y las escrituras que
+  llegan desde otro sitio se rechazan.
+  [Pruebas](apps/api/test/auth-session.e2e-spec.ts).
+- **Eventos que no se pierden.** Cada cambio de una reserva guarda su evento en
+  la misma transacción (patrón outbox), y un worker lo procesa con reintentos.
+- **Webhooks y credenciales protegidos.** Se verifica la firma de Twilio, y las
+  credenciales de las integraciones se guardan cifradas con AES-256-GCM.
+
+## Estado (2026-08)
 
 | | |
 |---|---|
@@ -14,35 +38,42 @@ El detalle verificado contra el código está en
 [PLAN.md § Estado real](PLAN.md#estado-real-2026-08). Las secciones 1 y 2 de
 `PLAN.md` describen la visión y el stack objetivo, no lo ya construido.
 
-## Stack
-
-| Capa | Tecnología |
-|---|---|
-| Backend | NestJS (TypeScript) |
-| Frontend | Next.js + React + Tailwind |
-| Base de datos | PostgreSQL + Prisma ORM |
-| Colas / jobs | Redis + BullMQ |
-| Telefonía / mensajería | Twilio (Fase 2) |
-
 ## Requisitos
 
-- Node.js ≥ 20
-- Docker (para PostgreSQL y Redis locales)
+- Node.js 22 (la versión que usa el CI)
+- Docker, para PostgreSQL y Redis
 
 ## Puesta en marcha
 
-```bash
-npm install            # instala todos los workspaces
-docker compose up -d   # levanta PostgreSQL (puerto 5433) y Redis (6379)
-npm run db:migrate     # aplica las migraciones de Prisma
-```
+1. Instalar las dependencias y crear la configuración local:
 
-En dos terminales:
+   ```bash
+   npm install
+   cp .env.example apps/api/.env
+   node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+   ```
 
-```bash
-npm run dev:api   # API en http://localhost:3001/api  (health: /api/health)
-npm run dev:web   # Web en http://localhost:3000
-```
+   Copiar el valor que imprime el último comando en `CREDENTIAL_ENCRYPTION_KEY`,
+   dentro de `apps/api/.env`. Sin esa clave la API no arranca.
+
+2. Levantar PostgreSQL (puerto 5433) y Redis (6379), y preparar la base:
+
+   ```bash
+   npm run db:up
+   npm run prisma:deploy --workspace api
+   npm run db:generate
+   ```
+
+3. Iniciar la API y la web, cada una en su terminal:
+
+   ```bash
+   npm run dev:api   # http://localhost:3001/api
+   npm run dev:web   # http://localhost:3000
+   ```
+
+4. Abrir <http://localhost:3000/registro> y crear la organización.
+
+Twilio y Google Calendar son opcionales y requieren credenciales propias.
 
 ## Scripts principales
 
@@ -51,11 +82,11 @@ npm run dev:web   # Web en http://localhost:3000
 | `npm run dev:api` / `dev:web` | Servidores de desarrollo |
 | `npm run build` | Build de todos los workspaces |
 | `npm run typecheck` | Typecheck de todos los workspaces |
-| `npm run db:up` / `db:down` | Levantar / parar infraestructura Docker |
+| `npm run db:up` / `db:down` | Levantar la infraestructura Docker / pararla **y borrar sus datos** |
 | `npm run db:migrate` | Nueva migración Prisma (dev) |
-| `npm run db:seed` | Datos demo (tenant, restaurante, mesas, reservas) |
+| `npm run db:seed` | Datos demo (tenant, restaurante, mesas, reservas). No crea ningún usuario |
 | `npm run db:studio` | Prisma Studio (navegador de datos) |
-| `npm run db:deploy` | Aplica migraciones versionadas (producción) |
+| `npm run db:deploy` | Aplica migraciones versionadas (producción; requiere `DATABASE_URL` en el entorno) |
 
 ## API
 
