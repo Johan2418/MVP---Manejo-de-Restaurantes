@@ -86,7 +86,7 @@ describe("agenda de reservas", () => {
     fireEvent.change(date, { target: { value: "2031-08-20" } });
     fireEvent.click(screen.getByRole("button", { name: "Semana" }));
 
-    expect(await screen.findByRole("button", { name: /19:30.*Ana/i })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "19:30 Ana · 2p · Terraza 1 Confirmada" })).toBeInTheDocument();
     expect(screen.getByText(/mié,? 20/i)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Auto-asignar" })).not.toBeInTheDocument();
     expect(screen.queryByText("Sin asignar")).not.toBeInTheDocument();
