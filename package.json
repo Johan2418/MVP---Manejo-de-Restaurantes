@@ -12,7 +12,7 @@
     "predev:api": "npm run build:shared",
     "dev:api": "npm run start:dev --workspace api",
     "dev:web": "npm run dev --workspace web",
-    "prebuild": "npm run build:shared",
+    "prebuild": "npm run db:generate && npm run build:shared",
     "build": "npm run build --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
@@ -28,7 +28,8 @@
     "db:migrate": "npm run prisma:migrate --workspace api",
     "db:generate": "prisma generate --schema apps/api/prisma/schema.prisma",
     "db:seed": "npm run prisma:seed --workspace api",
-    "db:studio": "npm run prisma:studio --workspace api"
+    "db:studio": "npm run prisma:studio --workspace api",
+    "db:deploy": "prisma migrate deploy --schema apps/api/prisma/schema.prisma"
   },
   "engines": {
     "node": ">=20"

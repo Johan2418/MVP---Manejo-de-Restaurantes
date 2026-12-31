@@ -10,7 +10,12 @@ jobs:
     env:
       NODE_ENV: test
       SESSION_SECRET: ci-session-secret-with-at-least-thirty-two-characters
-      CREDENTIAL_ENCRYPTION_KEY: ci-credential-encryption-key
+      # base64 de exactamente 32 bytes, que es lo que exige
+      # credentialEncryptionKey() en env.validation.ts. El valor anterior
+      # ("ci-credential-encryption-key") no lo era: CI corria con un contrato
+      # mas debil que el documentado en .env.example.
+      # Clave desechable para bases efimeras de CI: nunca reutilizar fuera de aqui.
+      CREDENTIAL_ENCRYPTION_KEY: JnUkhaNFmsNDLfTELEJQivsub5l7Xi3MPyergZw2eFc=
       PUBLIC_APP_URL: http://localhost:3000
       API_PUBLIC_URL: http://localhost:3001
       TWILIO_ENABLED: "false"
@@ -39,3 +44,68 @@ jobs:
       - run: npm run build
       - if: ${{ always() }}
         run: npm run test:services:down
+
+  # Despliegue a Railway: tres servicios (web, API y worker) desde este mismo
+  # repositorio, como define el plan del piloto.
+  #
+  # El worker no es opcional: es quien corre los recordatorios y la sincronización
+  # de calendario. Si solo se despliega la API, las reservas se crean pero
+  # ningún recordatorio sale nunca.
+  deploy:
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      # Sin credenciales configuradas el job termina en verde sin desplegar,
+      # en vez de dejar main en rojo en un repositorio todavía sin hosting.
+      - id: guard
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+          DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
+        run: |
+          if [ -z "$RAILWAY_TOKEN" ] || [ -z "$DATABASE_URL" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Despliegue omitido: falta el secreto RAILWAY_TOKEN o PRODUCTION_DATABASE_URL."
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.guard.outputs.configured == 'true'
+        uses: actions/checkout@v4
+      - if: steps.guard.outputs.configured == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - if: steps.guard.outputs.configured == 'true'
+        run: npm ci
+      - if: steps.guard.outputs.configured == 'true'
+        run: npm install -g @railway/cli
+
+      # Las migraciones van ANTES de publicar la API: el código nuevo puede
+      # depender de columnas nuevas, nunca al revés. Se usa `migrate deploy`,
+      # que solo aplica migraciones ya versionadas y jamás genera una nueva.
+      - if: steps.guard.outputs.configured == 'true'
+        name: Aplicar migraciones
+        env:
+          DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
+        run: npm run db:deploy
+
+      - if: steps.guard.outputs.configured == 'true'
+        name: Desplegar API
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: railway up --service "${{ vars.RAILWAY_API_SERVICE || 'api' }}" --ci
+
+      - if: steps.guard.outputs.configured == 'true'
+        name: Desplegar worker
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: railway up --service "${{ vars.RAILWAY_WORKER_SERVICE || 'worker' }}" --ci
+
+      - if: steps.guard.outputs.configured == 'true'
+        name: Desplegar web
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: railway up --service "${{ vars.RAILWAY_WEB_SERVICE || 'web' }}" --ci
