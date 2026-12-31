@@ -109,7 +109,7 @@ falló indica qué quedó publicado:
 |---|---|---|
 | Comprobar migración de exclusión | Nada cambió | Seguir [reservation-exclusion-deploy.md](reservation-exclusion-deploy.md) y relanzar el job |
 | Aplicar migraciones | Código anterior; el esquema puede haber avanzado en parte | Ver "Migración fallida" |
-| Desplegar API, worker o web | Esquema nuevo y servicios en versiones distintas | Corregir y relanzar el job: repetirlo es seguro |
+| Desplegar API, worker o web | Esquema nuevo y servicios en versiones distintas | Corregir y relanzar el job: repetirlo es seguro. Si `main` avanzó, relanzar el del último commit: el viejo se omite |
 | Comprobar servicios | Todo publicado, pero algo no responde | Revisar los logs en Railway y `GET /api/health`. Si hay eventos en la DLQ, reprocesarlos |
 
 **Volver atrás.** En Railway, volver a publicar el despliegue anterior de los
@@ -125,8 +125,11 @@ renombró algo que ese código usa, corregir hacia adelante con un commit nuevo.
    `npx prisma migrate resolve --rolled-back <migración> --schema apps/api/prisma/schema.prisma`
    y relanzar el job. Nunca usar `--applied` sin haber verificado el esquema.
 
-El job no distingue un worker nuevo de uno anterior que siga vivo: después de
-cambiar el worker, confirmar su versión en Railway.
+El job no distingue un worker o una web nuevos de los anteriores que sigan
+vivos: después de cambiarlos, confirmar su versión en Railway.
+
+Si dos commits llegan casi juntos, GitHub puede cancelar el despliegue pendiente
+del más nuevo. En ese caso, relanzar el job del último commit de `main`.
 
 ## Antes de habilitar Twilio o Google Calendar
 

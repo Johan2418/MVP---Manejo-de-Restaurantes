@@ -1,8 +1,14 @@
 # Reservation exclusion migration deployment
 
-Run the exclusion migration during a maintenance window, after deploying the
-application code that allocates active reservations to tables and before
-admitting reservation writes again.
+Run the exclusion migration during a maintenance window. The CI deploy job stops
+while this migration is pending, so the order is:
+
+1. Pause reservation writes.
+2. Run the command below against production, from a checkout of the commit that
+   will be deployed.
+3. Re-run the deploy job, which publishes the application code that allocates
+   active reservations to tables.
+4. Admit reservation writes again only after that job succeeds.
 
 ```sh
 npm run prisma:deploy:reservation-exclusion --workspace api
