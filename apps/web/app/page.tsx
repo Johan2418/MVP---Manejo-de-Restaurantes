@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { SessionGate } from "@/app/session-gate";
 import { api } from "@/lib/api";
 import type { Tenant } from "@/lib/types";
@@ -16,7 +16,6 @@ export default function Home() {
 
 function TenantPicker() {
   const [tenants, setTenants] = useState<Tenant[]>([]);
-  const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   async function load() {
@@ -30,18 +29,6 @@ function TenantPicker() {
   useEffect(() => {
     load();
   }, []);
-
-  async function onCreate(e: FormEvent) {
-    e.preventDefault();
-    setError(null);
-    try {
-      await api("/tenants", { method: "POST", body: JSON.stringify({ name }) });
-      setName("");
-      await load();
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  }
 
   return (
     <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-6 p-8">
@@ -73,26 +60,10 @@ function TenantPicker() {
         ))}
         {tenants.length === 0 && (
           <p className="text-sm text-gray-400">
-            No hay tenants. Ejecuta <code className="font-mono">npm run db:seed</code> o
-            crea uno abajo.
+            No hay organizaciones para mostrar.
           </p>
         )}
       </section>
-
-      <form onSubmit={onCreate} className="flex gap-2">
-        <input
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="Nombre del nuevo tenant (ej. La Terraza)"
-          className="flex-1 rounded-md border border-gray-300 px-3 py-2 text-sm outline-none focus:border-gray-500"
-        />
-        <button
-          type="submit"
-          className="rounded-md bg-gray-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-gray-700"
-        >
-          Crear tenant
-        </button>
-      </form>
     </main>
   );
 }
