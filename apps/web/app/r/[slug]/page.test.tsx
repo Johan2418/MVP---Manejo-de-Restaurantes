@@ -181,5 +181,55 @@ describe("public booking page", () => {
 
     expect(await screen.findByText(/se acaba de ocupar/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "19:00" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "18:00" }),
+    ).not.toBeInTheDocument();
+  });
+
+  test("lets the customer book again after a lost response and changed data", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(restaurant))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          date: "2031-08-18",
+          partySize: 2,
+          durationMinutes: 90,
+          slots: [slot],
+        }),
+      )
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce(
+        jsonResponse({ error: "IDEMPOTENCY_KEY_REUSED", message: "Used" }, 409),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ reservationId: "res-2", status: "REQUESTED" }, 201),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await searchSlots(fetchMock);
+    fireEvent.click(await screen.findByRole("button", { name: "18:00" }));
+    const name = screen.getByLabelText("Nombre");
+    fireEvent.change(name, { target: { value: "Ana" } });
+    fireEvent.change(screen.getByLabelText("Teléfono"), {
+      target: { value: "+593999999999" },
+    });
+    const submit = screen.getByRole("button", { name: "Confirmar reserva" });
+    fireEvent.click(submit);
+    await screen.findByText("Failed to fetch");
+
+    fireEvent.change(name, { target: { value: "Ana Paz" } });
+    fireEvent.click(submit);
+    await screen.findByText(/solicitud anterior ya esté registrada/);
+    // Avisa y espera: no reenvía la reserva por su cuenta.
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+
+    fireEvent.click(submit);
+    await screen.findByText("¡Reserva solicitada!");
+    const keys = fetchMock.mock.calls
+      .slice(2)
+      .map(([, init]) => new Headers(init.headers).get("Idempotency-Key"));
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
   });
 });

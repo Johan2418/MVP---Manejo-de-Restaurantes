@@ -76,6 +76,14 @@ function noAvailability(reason: unknown): PublicSlot[] | null {
   return body.alternatives ?? [];
 }
 
+function isKeyReused(reason: unknown): boolean {
+  return (
+    reason instanceof ApiError &&
+    (reason.body as { error?: string } | undefined)?.error ===
+      "IDEMPOTENCY_KEY_REUSED"
+  );
+}
+
 function describe(reason: unknown): string {
   if (reason instanceof ApiError && reason.status === 429) {
     return "Demasiadas solicitudes seguidas. Espera un momento y vuelve a intentarlo.";
@@ -242,12 +250,27 @@ export default function PublicBookingPage() {
       const conflict = noAvailability(reason);
       if (conflict) {
         setAlternatives(conflict);
+        setSlots(
+          (current) =>
+            current?.filter((slot) => slot.startsAt !== selected.startsAt) ??
+            null,
+        );
         setSelected(null);
         setError(
-          "Esa hora se acaba de ocupar. Elige una de las alternativas disponibles.",
+          conflict.length > 0
+            ? "Esa hora se acaba de ocupar. Elige una de las alternativas disponibles."
+            : "Esa hora se acaba de ocupar. Elige otro horario o prueba con otro día.",
         );
         // La clave anterior quedó ligada a esos datos: reintentar con la misma
         // y otra franja daría 409 por reutilización, no por falta de mesa.
+        setIdempotencyKey(newIdempotencyKey());
+      } else if (isKeyReused(reason)) {
+        // El intento anterior llegó al servidor aunque su respuesta se perdió, y
+        // el cliente cambió algún dato. No se reenvía solo: podría crear una
+        // segunda reserva sin que el cliente lo sepa.
+        setError(
+          "Es posible que tu solicitud anterior ya esté registrada con otros datos. Consulta con el restaurante antes de repetirla. Si quieres enviar esta como una reserva nueva, confirma otra vez.",
+        );
         setIdempotencyKey(newIdempotencyKey());
       } else {
         setError(describe(reason));
