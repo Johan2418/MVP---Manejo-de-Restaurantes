@@ -172,6 +172,31 @@ describe('booking slug publication (e2e)', () => {
     );
   });
 
+  it('audits a slug published on creation and rejects duplicates with 409', async () => {
+    const createdSlug = `casa-nueva-${testId}`;
+    const create = (name: string, bookingSlug: string) =>
+      request(app.getHttpServer())
+        .post(`/api/tenants/${tenantId}/restaurants`)
+        .set('Cookie', adminCookie)
+        .send({ name, bookingSlug });
+
+    const created = await create('Casa Nueva', createdSlug).expect(201);
+    const sameSlug = await create('Otra Casa', createdSlug).expect(409);
+    expect((sameSlug.body as { message: string }).message).toContain('slug');
+    const sameName = await create('Casa Nueva', `otra-${testId}`).expect(409);
+    expect((sameName.body as { message: string }).message).toContain('name');
+
+    await expect(
+      prisma.auditEvent.count({
+        where: {
+          tenantId,
+          targetId: (created.body as { id: string }).id,
+          action: 'RESTAURANT_BOOKING_PAGE_PUBLISHED',
+        },
+      }),
+    ).resolves.toBe(1);
+  });
+
   it('rejects malformed slugs without touching the published page', async () => {
     for (const invalid of ['AB', 'Con Mayusculas', '-guion-inicial', 'a']) {
       await patchRestaurant(adminCookie, tenantId, restaurantId, {

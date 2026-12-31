@@ -38,7 +38,11 @@ export class RestaurantsController {
     @CurrentPrincipal() principal: SessionPrincipal,
     @Body() dto: CreateRestaurantDto,
   ) {
-    return this.restaurants.createRestaurant(principal.tenantId, dto);
+    return this.restaurants.createRestaurant(
+      principal.tenantId,
+      dto,
+      principal.userId,
+    );
   }
 
   /** GET /api/tenants/:tenantId/restaurants/:restaurantId/reservation-policy */

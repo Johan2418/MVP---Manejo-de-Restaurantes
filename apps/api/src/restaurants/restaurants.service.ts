@@ -3,13 +3,12 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma, Restaurant } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { UserRole } from '../prisma/prisma-types';
 import { ReservationPolicyService } from '../reservations/reservation-policy.service';
 import { CreateRestaurantDto } from './dto/create-restaurant.dto';
-import { CreateTenantDto } from './dto/create-tenant.dto';
 import { UpdateReservationPolicyDto } from './dto/update-reservation-policy.dto';
 import { UpdateRestaurantDto } from './dto/update-restaurant.dto';
 
@@ -28,11 +27,6 @@ export class RestaurantsService {
       orderBy: { name: 'asc' },
       include: { _count: { select: { restaurants: true } } },
     });
-  }
-
-  async createTenant(dto: CreateTenantDto) {
-    const slug = dto.slug ?? this.slugify(dto.name);
-    return this.prisma.tenant.create({ data: { name: dto.name, slug } });
   }
 
   // ---------- Restaurantes (siempre dentro de un tenant) ----------
@@ -182,19 +176,31 @@ export class RestaurantsService {
     });
   }
 
-  createRestaurant(tenantId: string, dto: CreateRestaurantDto) {
-    return this.prisma.restaurant.create({
-      data: {
-        tenantId,
-        name: dto.name,
-        timezone: dto.timezone,
-        defaultDurationMinutes: dto.defaultDurationMinutes,
-        reminderHoursBefore: dto.reminderHoursBefore,
-        phone: dto.phone,
-        twilioPhoneNumber: dto.twilioPhoneNumber,
-        bookingSlug: dto.bookingSlug ?? null,
-      },
-    });
+  async createRestaurant(
+    tenantId: string,
+    dto: CreateRestaurantDto,
+    actorUserId: string,
+  ) {
+    return this.translatingUniqueConflict(() =>
+      this.prisma.$transaction(async (tx) => {
+        const created = await tx.restaurant.create({
+          data: {
+            tenantId,
+            name: dto.name,
+            timezone: dto.timezone,
+            defaultDurationMinutes: dto.defaultDurationMinutes,
+            reminderHoursBefore: dto.reminderHoursBefore,
+            phone: dto.phone,
+            twilioPhoneNumber: dto.twilioPhoneNumber,
+            bookingSlug: dto.bookingSlug ?? null,
+          },
+        });
+        if (created.bookingSlug) {
+          await this.recordPublication(tx, created, actorUserId);
+        }
+        return created;
+      }),
+    );
   }
 
   async updateRestaurant(
@@ -205,38 +211,63 @@ export class RestaurantsService {
   ) {
     await this.getRestaurant(tenantId, restaurantId);
 
-    let updated: Restaurant;
-    try {
-      updated = await this.prisma.restaurant.update({
-        where: { id: restaurantId },
-        data: dto,
-      });
-    } catch (error) {
-      // bookingSlug es unico en toda la instalacion: dos restaurantes que
-      // eligen el mismo slug chocan aqui. Sin esta traduccion el usuario ve
-      // un 500 en vez de "ese identificador ya esta en uso".
-      if (isUniqueSlugViolation(error)) {
-        throw new ConflictException('That booking slug is already taken');
-      }
-      throw error;
-    }
+    return this.translatingUniqueConflict(() =>
+      this.prisma.$transaction(async (tx) => {
+        const updated = await tx.restaurant.update({
+          where: { id: restaurantId },
+          data: dto,
+        });
+        if ('bookingSlug' in dto) {
+          await this.recordPublication(tx, updated, actorUserId);
+        }
+        return updated;
+      }),
+    );
+  }
 
-    // Publicar o despublicar la pagina publica cambia quien puede reservar sin
-    // sesion, asi que queda en la traza de auditoria como cualquier mutacion.
-    if ('bookingSlug' in dto) {
-      await this.audit.record({
-        tenantId,
+  /**
+   * Publicar o despublicar la pagina publica cambia quien puede reservar sin
+   * sesion. La traza va en la misma transaccion: el cambio no puede quedar
+   * guardado sin su auditoria.
+   */
+  private recordPublication(
+    tx: Prisma.TransactionClient,
+    restaurant: { id: string; tenantId: string; bookingSlug: string | null },
+    actorUserId: string,
+  ) {
+    return this.audit.record(
+      {
+        tenantId: restaurant.tenantId,
         actorUserId,
-        action: updated.bookingSlug
+        action: restaurant.bookingSlug
           ? 'RESTAURANT_BOOKING_PAGE_PUBLISHED'
           : 'RESTAURANT_BOOKING_PAGE_UNPUBLISHED',
         targetType: 'Restaurant',
-        targetId: restaurantId,
-        metadata: { changedFields: ['bookingSlug'], restaurantId },
-      });
-    }
+        targetId: restaurant.id,
+        metadata: {
+          changedFields: ['bookingSlug'],
+          restaurantId: restaurant.id,
+        },
+      },
+      tx,
+    );
+  }
 
-    return updated;
+  /**
+   * Un nombre repetido en la organizacion, o un slug o numero ya usado por otro
+   * restaurante, choca con un indice unico. Sin esta traduccion el usuario ve
+   * un 500 en vez de saber que dato tiene que cambiar.
+   */
+  private async translatingUniqueConflict<T>(
+    write: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await write();
+    } catch (error) {
+      const message = uniqueConflictMessage(error);
+      if (message) throw new ConflictException(message);
+      throw error;
+    }
   }
 
   async removeRestaurant(tenantId: string, restaurantId: string) {
@@ -244,17 +275,6 @@ export class RestaurantsService {
     // Cascade elimina mesas, horarios y reservas asociadas.
     await this.prisma.restaurant.delete({ where: { id: restaurantId } });
     return { deleted: true };
-  }
-
-  private slugify(name: string): string {
-    return (
-      name
-        .toLowerCase()
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '') // quita tildes
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '') || 'tenant'
-    );
   }
 
   private policyResponse(
@@ -292,19 +312,24 @@ export class RestaurantsService {
   }
 }
 
-/**
- * Detecta la violacion del indice unico de bookingSlug (P2002 de Prisma).
- * Se comprueba el campo concreto para no convertir en 409 cualquier otro
- * choque de unicidad del mismo update (por ejemplo twilioPhoneNumber).
- */
-function isUniqueSlugViolation(error: unknown): boolean {
+const UNIQUE_CONFLICT_MESSAGES: Record<string, string> = {
+  bookingSlug: 'That booking slug is already taken',
+  name: 'A restaurant with that name already exists',
+  twilioPhoneNumber: 'That Twilio number is already assigned',
+};
+
+/** Mensaje para una violacion de indice unico (P2002 de Prisma) conocida. */
+function uniqueConflictMessage(error: unknown): string | undefined {
   if (
     !(error instanceof Prisma.PrismaClientKnownRequestError) ||
     error.code !== 'P2002'
   ) {
-    return false;
+    return undefined;
   }
   const target = (error.meta as { target?: unknown } | undefined)?.target;
-  const fields = Array.isArray(target) ? target : [target];
-  return fields.includes('bookingSlug');
+  const fields: unknown[] = Array.isArray(target) ? target : [target];
+  const field = Object.keys(UNIQUE_CONFLICT_MESSAGES).find((name) =>
+    fields.includes(name),
+  );
+  return field && UNIQUE_CONFLICT_MESSAGES[field];
 }
