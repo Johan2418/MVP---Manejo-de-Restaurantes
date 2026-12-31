@@ -6,6 +6,53 @@ import type {
   ReservationStatus,
 } from "@reservas/shared";
 
+export type TenantRole = "ADMIN" | "STAFF";
+
+/** Perfil que expone GET /public/restaurants/:slug (sin ids internos). */
+export interface PublicRestaurant {
+  slug: string;
+  name: string;
+  timezone: string;
+  defaultDurationMinutes: number;
+  maxPartySize: number;
+}
+
+/** Franja pública: sin mesa, para no filtrar la distribución del salón. */
+export interface PublicSlot {
+  startsAt: string;
+  durationMinutes: number;
+}
+
+export interface PublicAvailability {
+  date: string;
+  partySize: number;
+  durationMinutes: number;
+  slots: PublicSlot[];
+}
+
+export interface PublicReservation {
+  reservationId: string;
+  status: string;
+}
+
+export interface SessionPrincipal {
+  userId: string;
+  tenantId: string;
+  role: TenantRole;
+}
+
+export interface TenantMembership {
+  tenantId: string;
+  tenantName: string;
+  role: TenantRole;
+}
+
+/** Respuesta de /auth/login, /auth/register, /auth/me y /auth/tenant. */
+export interface AuthIdentity {
+  principal: SessionPrincipal;
+  memberships: TenantMembership[];
+}
+
 export interface Tenant {
   id: string;
   name: string;
@@ -17,6 +64,8 @@ export interface Restaurant {
   id: string;
   name: string;
   timezone: string;
+  /** Slug de la página pública; null significa "sin publicar". */
+  bookingSlug?: string | null;
   defaultDurationMinutes: number;
   reminderHoursBefore: number;
   reminderChannel: Channel;

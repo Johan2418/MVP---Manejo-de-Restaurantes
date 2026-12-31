@@ -31,6 +31,40 @@ function jsonResponse(body: unknown, status = 200) {
   });
 }
 
+const restaurant = {
+  id: "restaurant-1",
+  name: "La Terraza",
+  timezone: "America/Guayaquil",
+  bookingSlug: null,
+};
+
+/**
+ * Mock de fetch enrutado por URL y método.
+ *
+ * La página hace dos GET independientes al montar (la política de reservas y
+ * el restaurante, para el estado de publicación). Encadenar
+ * `mockResolvedValueOnce` ataría estos tests al orden en que se resuelvan esas
+ * peticiones, que no es una garantía del componente.
+ */
+function routedFetch(overrides: {
+  policyGet?: () => Response;
+  policyPatch?: () => Response;
+  restaurantGet?: () => Response;
+}) {
+  return vi.fn((url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    if (url.endsWith("/reservation-policy")) {
+      const handler =
+        method === "PATCH" ? overrides.policyPatch : overrides.policyGet;
+      if (handler) return Promise.resolve(handler());
+    }
+    if (overrides.restaurantGet && method === "GET") {
+      return Promise.resolve(overrides.restaurantGet());
+    }
+    return Promise.resolve(jsonResponse(restaurant));
+  });
+}
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -81,7 +115,7 @@ describe("reservation policy settings", () => {
   test("shows STAFF the current policy without save controls", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn().mockResolvedValue(jsonResponse({ ...policy, canEdit: false })),
+      routedFetch({ policyGet: () => jsonResponse({ ...policy, canEdit: false }) }),
     );
 
     render(<SettingsPage />);
@@ -98,16 +132,11 @@ describe("reservation policy settings", () => {
   });
 
   test("lets ADMIN update the complete policy and confirms it in Spanish", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(jsonResponse({ ...policy, canEdit: true }))
-      .mockResolvedValueOnce(
-        jsonResponse({
-          ...policy,
-          defaultDurationMinutes: 75,
-          canEdit: true,
-        }),
-      );
+    const fetchMock = routedFetch({
+      policyGet: () => jsonResponse({ ...policy, canEdit: true }),
+      policyPatch: () =>
+        jsonResponse({ ...policy, defaultDurationMinutes: 75, canEdit: true }),
+    });
     vi.stubGlobal("fetch", fetchMock);
 
     render(<SettingsPage />);
@@ -137,10 +166,11 @@ describe("reservation policy settings", () => {
   });
 
   test("shows server errors and preserves entered values", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(jsonResponse({ ...policy, canEdit: true }))
-      .mockResolvedValueOnce(jsonResponse({ message: "El máximo permitido es 50." }, 400));
+    const fetchMock = routedFetch({
+      policyGet: () => jsonResponse({ ...policy, canEdit: true }),
+      policyPatch: () =>
+        jsonResponse({ message: "El máximo permitido es 50." }, 400),
+    });
     vi.stubGlobal("fetch", fetchMock);
 
     render(<SettingsPage />);

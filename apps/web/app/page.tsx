@@ -2,10 +2,19 @@
 
 import Link from "next/link";
 import { FormEvent, useEffect, useState } from "react";
+import { SessionGate } from "@/app/session-gate";
 import { api } from "@/lib/api";
 import type { Tenant } from "@/lib/types";
 
 export default function Home() {
+  return (
+    <SessionGate>
+      <TenantPicker />
+    </SessionGate>
+  );
+}
+
+function TenantPicker() {
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);

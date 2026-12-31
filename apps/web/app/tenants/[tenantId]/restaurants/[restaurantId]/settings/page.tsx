@@ -4,7 +4,11 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { FormEvent, useEffect, useState } from "react";
 import { api } from "../../../../../../lib/api";
-import type { ReservationOpeningHour, ReservationPolicy } from "../../../../../../lib/types";
+import type {
+  ReservationOpeningHour,
+  ReservationPolicy,
+  Restaurant,
+} from "../../../../../../lib/types";
 
 const WEEKDAYS = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
 
@@ -126,6 +130,8 @@ export default function ReservationPolicySettingsPage() {
         </p>
       )}
 
+      <BookingPagePublication base={base} canEdit={canEdit} />
+
       {loading ? (
         <p className="text-sm text-gray-400">Cargando reglas…</p>
       ) : !draft ? null : (
@@ -231,4 +237,178 @@ export default function ReservationPolicySettingsPage() {
       )}
     </main>
   );
+}
+
+/**
+ * Publicación de la página pública de reservas.
+ *
+ * Vive aparte del formulario de reglas porque `bookingSlug` es un campo del
+ * restaurante (PATCH .../restaurants/:id), no de la política de reservas, y
+ * mezclarlos en un solo submit obligaría a coordinar dos endpoints por guardado.
+ */
+function BookingPagePublication({
+  base,
+  canEdit,
+}: {
+  base: string;
+  canEdit: boolean;
+}) {
+  const [slug, setSlug] = useState("");
+  const [published, setPublished] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+
+    api<Restaurant>(base)
+      .then((restaurant) => {
+        if (!active) return;
+        setPublished(restaurant.bookingSlug ?? null);
+        setSlug(restaurant.bookingSlug ?? "");
+      })
+      .catch((reason: Error) => {
+        if (active) setError(reason.message);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [base]);
+
+  async function save(bookingSlug: string | null) {
+    setError(null);
+    setSaving(true);
+    try {
+      const updated = await api<Restaurant>(base, {
+        method: "PATCH",
+        body: JSON.stringify({ bookingSlug }),
+      });
+      setPublished(updated.bookingSlug ?? null);
+      setSlug(updated.bookingSlug ?? "");
+    } catch (reason) {
+      setError((reason as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (loading) return null;
+
+  return (
+    <section
+      className="max-w-3xl rounded-lg border border-gray-200 p-4"
+      aria-labelledby="booking-page-heading"
+    >
+      <h2 id="booking-page-heading" className="font-medium">
+        Página pública de reservas
+      </h2>
+      <p className="mt-1 text-sm text-gray-600">
+        Mientras no publiques un identificador, la página pública responde 404 y
+        nadie puede reservar sin iniciar sesión.
+      </p>
+
+      {error && (
+        <p
+          role="alert"
+          className="mt-3 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700"
+        >
+          {error}
+        </p>
+      )}
+
+      <div className="mt-3 flex flex-wrap items-end gap-3">
+        <label className="flex flex-col gap-1 text-sm">
+          <span className="font-medium text-gray-700">Identificador</span>
+          <input
+            value={slug}
+            disabled={!canEdit || saving}
+            onChange={(e) => setSlug(e.target.value)}
+            placeholder="la-terraza"
+            className="rounded-md border border-gray-300 px-3 py-2 text-sm outline-none focus:border-gray-500 disabled:bg-gray-50"
+          />
+        </label>
+
+        <button
+          type="button"
+          disabled={!canEdit || saving || slug.trim() === ""}
+          onClick={() => void save(slug.trim())}
+          className="rounded-md bg-gray-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-gray-700 disabled:opacity-50"
+        >
+          {published ? "Actualizar" : "Publicar"}
+        </button>
+
+        {published && (
+          <button
+            type="button"
+            disabled={!canEdit || saving}
+            onClick={() => void save(null)}
+            className="rounded-md border border-gray-300 px-4 py-2 text-sm transition hover:border-gray-500 disabled:opacity-50"
+          >
+            Despublicar
+          </button>
+        )}
+      </div>
+
+      <p className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+        {published ? (
+          <>
+            <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs text-emerald-800">
+              Publicada
+            </span>
+            <a
+              href={`/r/${published}`}
+              className="font-mono underline"
+              target="_blank"
+              rel="noreferrer"
+            >
+              /r/{published}
+            </a>
+            <button
+              type="button"
+              onClick={() => void copyLink(published, setCopied)}
+              className="rounded-md border border-gray-300 px-2 py-1 text-xs transition hover:border-gray-500"
+            >
+              {copied ? "Enlace copiado" : "Copiar enlace"}
+            </button>
+          </>
+        ) : (
+          <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-600">
+            Sin publicar
+          </span>
+        )}
+      </p>
+
+      {!canEdit && (
+        <p className="mt-2 text-xs text-gray-500">
+          Solo un administrador puede publicar o despublicar esta página.
+        </p>
+      )}
+    </section>
+  );
+}
+
+/**
+ * Copia la URL pública absoluta.
+ *
+ * El origen se lee aquí, en el handler, y no en un efecto: durante el render
+ * del servidor `window` no existe, y leerlo en un efecto solo para guardarlo en
+ * estado provoca un render extra sin aportar nada.
+ */
+async function copyLink(
+  slug: string,
+  setCopied: (value: boolean) => void,
+): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(`${window.location.origin}/r/${slug}`);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  } catch {
+    // Sin permiso de portapapeles el enlace sigue visible y es clicable.
+  }
 }

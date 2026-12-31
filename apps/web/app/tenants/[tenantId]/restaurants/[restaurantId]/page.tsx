@@ -50,7 +50,13 @@ export default function AgendaPage() {
     try {
       const loadedPolicy = await api<ReservationPolicy>(`${base}/reservation-policy`);
       const currentDate = date ?? restaurantTodayKey(loadedPolicy.timezone);
-      const days = weekDateKeys(currentDate);
+      // Los otros días solo se piden en vista semana, y nunca el día actual:
+      // ya viene en su propia petición. En vista día esto ahorra 7 de las 9
+      // peticiones que la agenda hacía en cada carga.
+      const days =
+        view === "week"
+          ? weekDateKeys(currentDate).filter((day) => day !== currentDate)
+          : [];
       const [loadedTables, dailyReservations, ...weeklyReservations] = await Promise.all([
         api<Table[]>(`${base}/tables`),
         api<Reservation[]>(`${base}/reservations?date=${currentDate}`),
@@ -66,7 +72,7 @@ export default function AgendaPage() {
     } finally {
       setLoading(false);
     }
-  }, [base, date]);
+  }, [base, date, view]);
 
   useEffect(() => {
     let active = true;
@@ -124,7 +130,7 @@ export default function AgendaPage() {
 
       {showForm && policy && date && <CreateReservationForm base={base} date={date} timezone={timezone} onDone={async () => { setShowForm(false); setNotice("La reserva se creó."); await load(); }} onError={setError} />}
 
-      {loading ? <div className="min-h-80 animate-pulse rounded-lg border border-gray-200 bg-gray-50 p-4 text-sm text-gray-600" role="status" aria-live="polite">Cargando agenda…</div> : tables.length === 0 ? <p className="rounded-lg border border-gray-200 bg-gray-50 p-4 text-sm text-gray-700">Este restaurante no tiene mesas activas.</p> : view === "day" ? <DayView reservations={reservations} timezone={timezone} onSelect={setSelectedId} selectedId={selectedId} /> : <WeekView week={week} reservations={weekReservations} timezone={timezone} onSelect={setSelectedId} selectedId={selectedId} />}
+      {loading ? <div className="min-h-80 animate-pulse rounded-lg border border-gray-200 bg-gray-50 p-4 text-sm text-gray-600" role="status" aria-live="polite">Cargando agenda…</div> : tables.length === 0 ? <p className="rounded-lg border border-gray-200 bg-gray-50 p-4 text-sm text-gray-700">Este restaurante no tiene mesas activas.</p> : view === "day" ? <DayView reservations={reservations} timezone={timezone} onSelect={setSelectedId} selectedId={selectedId} /> : <WeekView week={week} reservations={allReservations} timezone={timezone} onSelect={setSelectedId} selectedId={selectedId} />}
 
       {selected && <section aria-label="Detalle de reserva" className="rounded-lg border border-gray-200 p-4"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="font-medium">{selected.guest?.name ?? "Comensal desconocido"}</p><p className="mt-0.5 text-sm text-gray-700">{reservationTimeLabel(selected.startsAt, timezone)} · {selected.partySize} comensales · {RESERVATION_STATUS_LABELS[selected.status]} · vía {CHANNEL_LABELS[selected.channel] ?? selected.channel}{selected.table ? ` · ${selected.table.name}` : ""}</p></div><div className="flex gap-2">{selected.status === "REQUESTED" && <ActionButton onClick={() => void transition(selected, "CONFIRMED")}>Confirmar</ActionButton>}{selected.status === "CONFIRMED" && <ActionButton onClick={() => void transition(selected, "COMPLETED")}>Completar</ActionButton>}{(selected.status === "REQUESTED" || selected.status === "CONFIRMED") && <ActionButton onClick={() => void transition(selected, "CANCELLED")} tone="danger">Cancelar</ActionButton>}<ActionButton onClick={() => setSelectedId(null)} tone="neutral">Cerrar</ActionButton></div></div></section>}
     </main>
